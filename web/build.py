@@ -13,9 +13,11 @@ the service worker with the precache lists and a content hash.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 import shutil
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -63,6 +65,8 @@ def config_value(key: str) -> str:
 
 def main() -> None:
     app_id, py_file = config_value("id"), config_value("pyFile")
+    if app_id == "mellan":
+        subprocess.run([sys.executable, str(ROOT / "sync_shared.py"), "--check"], check=True)
     if SITE.exists():
         shutil.rmtree(SITE)
     SITE.mkdir()
@@ -75,7 +79,15 @@ def main() -> None:
             shutil.copytree(item, SITE / item.name)
         else:
             shutil.copy2(item, SITE / item.name)
-    for module in ("engraving_core.py", py_file):
+    manifest = json.loads((WEB / "manifest.webmanifest").read_text())
+    labels = {key: config_value(key) for key in
+              ("id", "name", "tagline", "headline", "outputSuffix", "busyText")}
+    labels.update(title=manifest["name"], theme=manifest["theme_color"],
+                  description=manifest["description"])
+    template = (WEB / "index.html").read_text()
+    (SITE / "index.html").write_text(template.format(**{k: html.escape(v) for k, v in labels.items()}))
+
+    for module in ("engraving_core.py", "engraving_svg.py", py_file):
         shutil.copy2(ROOT / module, SITE / module)
     example = next((ROOT / "examples").glob("obama_*.png"))
     shutil.copy2(example, SITE / "proof.png")

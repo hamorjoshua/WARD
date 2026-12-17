@@ -1,16 +1,16 @@
 <!DOCTYPE html>
-<html lang="en" data-app="ward">
+<html lang="en" data-app="{id}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>WARD · White-line woodcut portraits</title>
-  <meta name="description" content="Turn a portrait photo into a white-line woodcut print, entirely on your device.">
-  <meta name="theme-color" content="#111110">
+  <title>{title}</title>
+  <meta name="description" content="{description}">
+  <meta name="theme-color" content="{theme}">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="WARD">
+  <meta name="apple-mobile-web-app-title" content="{name}">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -19,8 +19,8 @@
     <div class="brand">
       <img src="icons/icon-192.png" alt="" width="32" height="32">
       <div>
-        <h1>WARD</h1>
-        <p>White-line woodcut portraits</p>
+        <h1>{name}</h1>
+        <p>{tagline}</p>
       </div>
     </div>
     <button id="install" class="btn ghost" hidden>Install app</button>
@@ -33,7 +33,7 @@
           <img src="proof.png" alt="Sample print at the default settings">
         </button>
         <div class="empty-inner">
-          <h2>Carve a portrait</h2>
+          <h2>{headline}</h2>
           <p>Drop, paste or choose a portrait with a simple backdrop.</p>
           <div class="empty-actions">
             <button class="btn primary" data-pick="file">Choose photo</button>
@@ -46,8 +46,8 @@
 
       <div id="viewer" class="viewer" hidden>
         <div id="canvas-wrap" class="canvas-wrap">
-          <canvas id="out" aria-label="Rendered woodcut"></canvas>
-          <img id="print" alt="Full resolution print" hidden>
+          <canvas id="out" aria-label="Rendered {outputSuffix}"></canvas>
+          <div id="print" role="img" aria-label="Full resolution print" hidden></div>
           <img id="orig" alt="Original photo">
         </div>
         <div class="view-tools">
@@ -56,7 +56,7 @@
         </div>
         <div id="busy" class="busy" hidden>
           <div class="spinner" aria-hidden="true"></div>
-          <span id="busy-text">Carving…</span>
+          <span id="busy-text">{busyText}</span>
         </div>
       </div>
     </section>
@@ -76,10 +76,16 @@
           <div id="styles" class="segments" role="group" aria-label="Print style"></div>
         </div>
         <form id="controls" class="controls" onsubmit="return false"></form>
+        <details id="regions" class="regions">
+          <summary>Region masks</summary>
+          <p class="fine">Use masks that match your photo. White selects, gray blends and black leaves the lines unchanged. Skin takes priority, then hair.</p>
+          <p class="fine" id="mask-hint">Choose a photo to enable masks.</p>
+          <div id="masks" class="controls"></div>
+        </details>
         <details class="advanced">
           <summary>Advanced</summary>
           <div id="advanced-controls" class="controls"></div>
-          <p class="fine">Double-click a slider to reset it. <a href="https://github.com/hamorjoshua/WARD">Source on GitHub</a></p>
+          <p class="fine">Double-click a slider to reset it. <a href="https://github.com/hamorjoshua/{name}">Source on GitHub</a></p>
         </details>
       </div>
       <div class="output-panel">
@@ -93,6 +99,7 @@
         </div>
         <div class="panel-row export">
           <button id="download" class="btn primary" disabled>Download PNG</button>
+          <button id="svg" class="btn" title="Download scalable ink outlines" disabled>Download SVG</button>
           <button id="share" class="btn" disabled>Share</button>
         </div>
 

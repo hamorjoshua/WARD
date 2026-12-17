@@ -1,5 +1,6 @@
 import config from "./config.js";
-import { drawPreview } from "./preview.js";
+import { maskControls } from "./regions.js";
+import { drawPreview, showGray } from "./preview.js";
 
 const $ = (sel) => document.querySelector(sel);
 const STORE_KEY = `${config.id}-params`;
@@ -23,6 +24,8 @@ const els = {
   camera: $("#camera"),
   download: $("#download"),
   share: $("#share"),
+  svg: $("#svg"),
+  masks: $("#masks"),
   compare: $("#compare"),
   zoom: $("#zoom"),
   reset: $("#reset"),
@@ -38,8 +41,11 @@ const state = {
   loadId: 0,
   loaded: false,       // the worker holds the current source
   rendering: false,
-  pending: false,
-  full: null,          // latest decoded print { image, blob, url }
+  pending: null,       // keep only the most recent slider position
+  serial: 0,
+  regions: {},
+  drafting: false,
+  full: null,          // current canvas and print dimensions
   actualSize: false,
 };
 
@@ -56,6 +62,8 @@ worker.onmessage = ({ data }) => {
       state.ready = true;
       state.defaults = data.defaults;
       state.params = { ...data.defaults, ...loadSaved() };
+      state.regionDefaults = data.regions;
+      resetMasks();
       buildStyles();
       buildControls();
       setStatus("Ready. Photos stay on this device.");
@@ -64,6 +72,7 @@ worker.onmessage = ({ data }) => {
     case "loaded":
       if (data.id !== state.loadId) return;
       state.loaded = true;
+      resetMasks();
       requestRender();
       break;
     case "decode-failed":
@@ -72,10 +81,18 @@ worker.onmessage = ({ data }) => {
     case "result":
       onResult(data);
       break;
+    case "export":
+      if (data.id === state.loadId && data.serial === state.serial) finishExport(data);
+      break;
     case "error":
       if (data.stage !== "init" && data.id !== state.loadId) return;
-      state.rendering = false;
-      if (state.pending) { requestRender(); return; }
+      if (data.stage === "export") {
+        if (data.serial !== state.serial) return;
+        setOutputEnabled(true);
+      } else if (data.stage === "render") {
+        state.rendering = false;
+        if (state.pending) { runPending(); return; }
+      }
       showBusy(false);
       setStatus(`Error: ${data.message}`, true);
       console.error(data.message);
@@ -187,7 +204,11 @@ function buildControls() {
       const output = row.querySelector("output");
       input.value = state.params[spec.key];
       output.textContent = formatValue(spec, input.value);
-      input.addEventListener("input", () => { output.textContent = formatValue(spec, input.value); });
+      input.addEventListener("input", () => {
+        output.textContent = formatValue(spec, input.value);
+        state.params[spec.key] = Number(input.value);
+        requestRender(true);
+      });
       input.addEventListener("change", () => {
         state.params[spec.key] = Number(input.value);
         save();
@@ -203,8 +224,15 @@ function buildControls() {
   }
 }
 
+function resetMasks() {
+  $("#mask-hint").hidden = state.loaded;
+  if (state.ready) maskControls(els.masks, state.regionDefaults, state, worker, requestRender, setStatus);
+}
+
 els.reset.addEventListener("click", () => {
   if (!state.ready) return;
+  for (const name of Object.keys(state.regions)) worker.postMessage({ type: "mask", id: state.loadId, name });
+  resetMasks();
   state.params = { ...state.defaults };
   save();
   buildControls();
@@ -218,11 +246,12 @@ function loadImage(blob, name) {
   if (state.source?.url) URL.revokeObjectURL(state.source.url);
   state.source = { blob, name: baseName(name), url: URL.createObjectURL(blob) };
   state.loadId++;
-  state.rendering = state.pending = state.loaded = false;
-  if (state.full) URL.revokeObjectURL(state.full.url);
+  state.drafting = state.rendering = state.loaded = false;
+  state.pending = null;
+  resetMasks();
   state.full = null;
   if (state.actualSize) toggleZoom();
-  els.print.removeAttribute("src");
+  els.print.replaceChildren();
   els.viewer.classList.remove("comparing");
   setOutputEnabled(false);
   els.orig.src = state.source.url;
@@ -330,67 +359,71 @@ receiveSharedImage();
 
 // ----------------------------------------------------------------- render
 
-function requestRender() {
+function requestRender(draft = false) {
   updateChoices();
   setOutputEnabled(false);
   setCompare(false);
   if (!state.ready || !state.loaded) return;
-  if (state.rendering) { state.pending = true; return; }
-  state.rendering = true;
-  state.pending = false;
-  showBusy(true, config.busyText || "Rendering…");
-  worker.postMessage({ type: "render", id: state.loadId, params: { ...state.params } });
+  state.drafting = draft;
+  state.pending = { type: "render", id: state.loadId, serial: ++state.serial, draft,
+                    params: { ...state.params }, regions: state.regions };
+  if (draft) {
+    // A keyboard change can fire both events in one frame. Skip redundant drafts.
+    requestAnimationFrame(runPending);
+  } else {
+    runPending();
+  }
 }
 
-async function onResult({ id, png, ms }) {
+// A drag back to its original value can finish without a change event.
+for (const event of ["pointerup", "pointercancel", "focusout"]) {
+  document.addEventListener(event, e => {
+    if (!e.target.matches('input[type="range"]')) return;
+    requestAnimationFrame(() => {
+      if (state.drafting) { save(); requestRender(); }
+    });
+  });
+}
+
+function runPending() {
+  if (state.rendering || !state.pending) return;
+  state.rendering = true;
+  showBusy(!state.pending.draft, config.busyText || "Rendering…");
+  worker.postMessage(state.pending);
+  state.pending = null;
+}
+
+function onResult({ id, bytes, width, height, draft, ms }) {
   if (id !== state.loadId) return;
-  if (state.pending) {
-    state.rendering = false;
-    requestRender();
-    return;
-  }
-  const blob = new Blob([png], { type: "image/png" });
-  const url = URL.createObjectURL(blob);
-  const image = new Image();
-  image.src = url;
-  try {
-    await image.decode();
-  } catch {
-    URL.revokeObjectURL(url);
-    if (id !== state.loadId) return;
-    state.rendering = false;
-    if (state.pending) { requestRender(); return; }
-    showBusy(false);
-    setStatus("Could not display the print. Try a smaller size.", true);
-    return;
-  }
-  // The photo or controls may have changed while the PNG was decoding.
-  if (id !== state.loadId || state.pending) {
-    URL.revokeObjectURL(url);
-    if (id === state.loadId) {
-      state.rendering = false;
-      requestRender();
-    }
-    return;
-  }
   state.rendering = false;
-  if (state.full) URL.revokeObjectURL(state.full.url);
-  state.full = { image, blob, url };
-  els.print.src = url;
-  els.viewer.classList.remove("no-output");
-  layoutPreview();
-  setOutputEnabled(true);
+  // Keep showing progress on long drags. Never enable exports for an old frame.
+  if (state.pending && !(draft && state.pending.draft)) return runPending();
   showBusy(false);
-  const size = `${image.naturalWidth} × ${image.naturalHeight} px`;
-  els.dimensions.textContent = size;
-  setStatus(`Rendered ${size} in ${(ms / 1000).toFixed(1)} s.`);
+  try {
+    const image = showGray(els.print, bytes, width, height);
+    state.full = { image, width, height };
+    els.viewer.classList.remove("no-output");
+    layoutPreview();
+    if (draft) {
+      setStatus("Quick preview · release to render the print.");
+    } else {
+      const size = `${width} × ${height} px`;
+      els.dimensions.textContent = size;
+      setStatus(`Rendered ${size} in ${(ms / 1000).toFixed(1)} s.`);
+      setOutputEnabled(true);
+    }
+  } catch (err) {
+    setStatus("Could not display the print. Try a smaller size.", true);
+    console.error(err);
+  }
+  runPending();
 }
 
 // The preview is drawn at screen resolution with stepwise halving: letting
 // the browser scale a 1600 px render in one go produces heavy moiré.
 function layoutPreview() {
-  const srcW = state.full?.image.naturalWidth || els.orig.naturalWidth;
-  const srcH = state.full?.image.naturalHeight || els.orig.naturalHeight;
+  const srcW = state.full?.width || els.orig.naturalWidth;
+  const srcH = state.full?.height || els.orig.naturalHeight;
   if (!srcW || !srcH) return;
   const pad = 32;
   const scale = state.actualSize ? 1 : Math.min(1, (els.wrap.clientWidth - pad) / srcW,
@@ -426,33 +459,52 @@ function setStatus(text, isError = false) {
 }
 
 function setOutputEnabled(on) {
-  for (const b of [els.download, els.share, els.compare, els.zoom]) b.disabled = !on;
+  for (const b of [els.download, els.svg, els.share, els.compare, els.zoom]) b.disabled = !on;
 }
 
 // ----------------------------------------------------------------- output
 
-function outputName() {
-  return `${state.source?.name || "portrait"}-${config.outputSuffix}.png`;
+function requestExport(format) {
+  if (!state.full || els.download.disabled) return;
+  if (format !== "svg" && state.full.png) return deliver(state.full.png, format);
+  setOutputEnabled(false);
+  setStatus(format === "svg" ? "Tracing ink outlines…" : "Encoding PNG…");
+  worker.postMessage({ type: "export", id: state.loadId, serial: state.serial, format });
 }
 
-els.download.addEventListener("click", () => {
-  if (!state.full) return;
-  const url = URL.createObjectURL(state.full.blob);
-  const a = Object.assign(document.createElement("a"), { href: url, download: outputName() });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-});
+function finishExport({ bytes, format }) {
+  const type = format === "svg" ? "image/svg+xml" : "image/png";
+  const blob = new Blob([bytes], { type });
+  if (format !== "svg") state.full.png = blob;
+  setOutputEnabled(true);
+  setStatus(`${format === "svg" ? "SVG" : "PNG"} ready · ${(blob.size / 1e6).toFixed(2)} MB`);
+  deliver(blob, format);
+}
 
-els.share.addEventListener("click", async () => {
-  if (!state.full) return;
-  const file = new File([state.full.blob], outputName(), { type: "image/png" });
-  if (navigator.canShare?.({ files: [file] })) {
+async function deliver(blob, format) {
+  const ext = format === "svg" ? "svg" : "png";
+  const name = `${state.source.name}-${config.outputSuffix}.${ext}`;
+  if (format === "share") {
+    const file = new File([blob], name, { type: blob.type });
+    if (!navigator.canShare?.({ files: [file] })) {
+      setStatus("This browser can't share files. Use Download PNG.");
+      return;
+    }
     try { await navigator.share({ files: [file], title: `${config.name} ${config.outputSuffix}` }); }
-    catch (e) { if (e.name !== "AbortError") setStatus(`Share failed: ${e.message}`, true); }
-  } else {
-    setStatus("This browser can't share files. Use Download instead.");
+    catch (e) {
+      if (e.name === "NotAllowedError") setStatus("PNG ready. Tap Share again.");
+      else if (e.name !== "AbortError") setStatus(`Share failed: ${e.message}`, true);
+    }
+    return;
   }
-});
+  const url = URL.createObjectURL(blob);
+  Object.assign(document.createElement("a"), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+els.download.addEventListener("click", () => requestExport("png"));
+els.svg.addEventListener("click", () => requestExport("svg"));
+els.share.addEventListener("click", () => requestExport("share"));
 if (!("share" in navigator)) els.share.hidden = true;
 
 // Hold to compare with the original photo.

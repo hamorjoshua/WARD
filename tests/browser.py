@@ -1,9 +1,11 @@
 """Optional end-to-end test. Build _site and install Playwright with Chromium first."""
+import base64
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from shutil import which
 from threading import Thread
+from xml.etree import ElementTree
 
 import cv2
 import numpy as np
@@ -34,6 +36,36 @@ def exercise(page):
     reference = cv2.imread(str(ROOT / "_site/proof.png"), cv2.IMREAD_GRAYSCALE)
     # OpenCV builds can differ in decoder rounding and GrabCut boundaries.
     assert cv2.absdiff(normal, reference).mean() < 3
+    # SVG should be standalone, with holes and no embedded raster. Have
+    # Chromium paint it, including the transform and compound fill rule.
+    with page.expect_download() as result:
+        page.click("#svg")
+    svg = result.value
+    assert svg.suggested_filename.endswith(".svg")
+    markup = Path(svg.path()).read_text()
+    root = ElementTree.fromstring(markup)
+    assert root.attrib["viewBox"] == "0 0 1084 1600"
+    assert root.find("{*}path").get("d").count("Z") > 100
+    assert root.find(".//{*}image") is None
+    rendered = page.evaluate("""async markup => {
+        const url = URL.createObjectURL(new Blob([markup], {type: "image/svg+xml"}));
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        URL.revokeObjectURL(url);
+        return canvas.toDataURL().split(",")[1];
+    }""", markup)
+    pixels = cv2.imdecode(np.frombuffer(base64.b64decode(rendered), np.uint8), cv2.IMREAD_GRAYSCALE)
+    error = cv2.absdiff(normal, pixels).mean()
+    print(f"SVG mean absolute error {error:.2f} levels")
+    assert error < 8
+    # The same print must still be available after vector export.
+    np.testing.assert_array_equal(download()[1], normal)
     page.click('[data-scale="2"]')
     wait()
     _, large = download()
@@ -43,6 +75,37 @@ def exercise(page):
     page.click("#zoom")
     assert page.locator("#print").is_visible()
     page.click("#zoom")
+
+    # Verify a drag does not export half-sized or stale results.
+    slider = page.locator("#p-detail")
+    start = page.evaluate("performance.now()")
+    slider.evaluate("""el => { el.value = 1.5; el.dispatchEvent(new Event("input")); }""")
+    page.wait_for_function("""() => /Quick preview|Error/.test(document.querySelector('#status').textContent)""")
+    print(f"Half-size preview in {page.evaluate('performance.now()') - start:.0f} ms")
+    assert page.locator("#print canvas").evaluate("el => el.height") == 800
+    assert page.locator("#download").is_disabled() and page.locator("#svg").is_disabled()
+    slider.evaluate("""el => el.dispatchEvent(new Event("change"))""")
+    wait()
+    changed = download()[1]
+    assert changed.shape == large.shape and not np.array_equal(large, changed)
+
+    page.click("#reset")
+    wait()
+    page.click("#regions summary")
+    mask = np.zeros((1600, 1084), np.uint8)
+    mask[:800] = 255
+    page.set_input_files("#mask-hair", {"name": "mask.png", "mimeType": "image/png",
+                                         "buffer": cv2.imencode(".png", mask)[1].tobytes()})
+    page.wait_for_selector("#hair-angle")
+    wait()
+    regional = download()[1]
+    assert cv2.absdiff(regional[:800], normal[:800]).mean() > 10
+    np.testing.assert_array_equal(regional[800:], normal[800:])
+    page.get_by_text("Clear hair mask").click()
+    wait()
+    np.testing.assert_array_equal(download()[1], normal)
+    page.click('[data-scale="2"]')
+    wait()
 
     # Replace a photo mid-render, then queue another style on the new photo.
     page.locator("#styles button").nth(1).click()
@@ -60,6 +123,7 @@ def exercise(page):
     wait()
     _, maximum = download()
     assert maximum.shape == (4800, 4800)
+    assert page.locator("#print canvas").count() == 2
     assert maximum.min() < 50 and maximum.max() > 200
 
     page.evaluate("navigator.serviceWorker.ready")
