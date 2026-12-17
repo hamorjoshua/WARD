@@ -1,2 +1,97 @@
 # WARD
 Scratchboard/White-Line Wood Engraving
+
+`woodcut_scratchboard.py` turns a portrait photograph into a high-contrast
+white-line woodcut / scratchboard relief print. White gouge marks are carved
+out of solid black ink, and dark hair and clothing get carved white rim
+highlights. Behind the figure sits a speckled black block inside a hand-cut
+white frame. It is named after the American wood engraver Lynd Ward.
+
+It does not use AI or neural networks. Its output is fully deterministic,
+and it depends only on `numpy` and `opencv-python`. The sister project
+[MELLAN](https://github.com/hamorjoshua/MELLAN) renders the inverse style: a
+black-line copperplate / banknote engraving.
+
+## Quick start
+
+```bash
+pip install -r requirements.txt
+python woodcut_scratchboard.py portrait.jpg woodcut.png
+```
+
+A 1600 px render takes about 2 seconds on a laptop CPU.
+
+## Options
+
+| Flag | Default | What it does |
+| :--- | :--- | :--- |
+| `--work-dim` | `1600` | Longest edge of the working canvas (and output) in px |
+| `--line-period` | `11.0` | Gouge spacing in px. Higher means bolder, lower means finer |
+| `--warp-strength` | `26.0` | How strongly the gouges bend over the facial relief (px) |
+| `--wobble` | `2.4` | Hand-pushed gouge irregularity (px) |
+| `--black-clip` | `0.14` | Tone that becomes solid black |
+| `--white-clip` | `0.78` | Tone that becomes paper white. Narrow the gap for starker chiaroscuro |
+| `--contrast-gamma` | `1.15` | Gamma applied after clipping |
+| `--primary-angle` | `-10` | Angle of the main gouge screen (degrees) |
+| `--speckle-density` | `0.0022` | Paper-tooth pinholes through the black ink |
+| `--border-frac` | `0.032` | White frame width as a fraction of the short edge |
+| `--seed` | `11` | Seed for wobble, dashes, speckles and frame |
+| `-q` | off | Quiet: no progress output |
+
+You can also use it as a library:
+
+```python
+import cv2
+from woodcut_scratchboard import WoodcutParams, render_woodcut_scratchboard, load_bgr
+
+out = render_woodcut_scratchboard(load_bgr("portrait.jpg"), WoodcutParams(white_clip=0.72))
+cv2.imwrite("woodcut.png", out)
+```
+
+## How it works
+
+1. **Chiaroscuro tone:** GrabCut isolates the subject. Bilateral smoothing
+   and a broad illumination lift follow, then a hard `[black_clip, white_clip]`
+   clip and a gamma push most of the frame to pure black or pure white.
+2. **White gouge hatching:** a relief-warped triangle-wave screen is cut
+   *white* where `tone > wave`. A +48° cross-gouge screen is gated to the
+   lower midtones only.
+3. **Ridges and texture:** a positive DoG carves white highlights along hair
+   locks, collars and buttons. A dashed +68° gouge suggests weave and hair
+   flow in mid-dark regions.
+4. **Anchoring and print snap:** negative DoG valleys lock pupils, brows,
+   nostrils and the mouth in black, while catchlights are rescued. The
+   figure is composited onto a solid black block and snapped to crisp ink
+   edges. Last come pinhole speckle and a wobbled white frame
+   (`add_print_border_and_speckles`).
+
+For the full write-up, see
+[`docs/ENGRAVING_ALGORITHMS.md`](docs/ENGRAVING_ALGORITHMS.md).
+
+### Implementation notes (where the code refines the design doc)
+
+- **GrabCut seeding:** the box is the documented `(0.05w, 0.03h, 0.90w, 0.96h)`,
+  but it is passed as a mask. Only the top rows and the *upper* side strips
+  are hard background, so a dark coat cropped by the frame edge stays in
+  the figure. Holes are filled and specks under 2 % of the frame are dropped.
+- **Determinism:** OpenCV's global RNG, which GrabCut's k-means uses, is
+  seeded before every call. Repeated renders in one process are therefore
+  byte-identical.
+- **Silhouette:** `fg_bin = fg > 0.45` is feathered by 1 px before the print
+  snap, so the figure's outline stays anti-aliased.
+- **Speckle:** most pinhole seeds stay sub-pixel paper tooth, and roughly
+  15 % open into visible pinholes. This keeps the documented 0.0022 density
+  from reading as noise.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
+```
+
+## Getting the best results
+
+Use a plain, contrasting backdrop, side-key lighting and a subtle rim light
+on the hair and shoulders. The rim light gives the white-ridge detector
+crisp edges to carve. Dark textured fabrics such as wool, knit and denim
+also carve well. See §6 of the design doc for details.
