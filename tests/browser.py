@@ -101,6 +101,12 @@ def exercise(page):
     regional = download()[1]
     assert cv2.absdiff(regional[:800], normal[:800]).mean() > 10
     np.testing.assert_array_equal(regional[800:], normal[800:])
+    # A failed replacement must preserve both the current mask and its print.
+    page.set_input_files("#mask-hair", {"name": "broken.png", "mimeType": "image/png",
+                                        "buffer": b"unreadable"})
+    page.wait_for_selector("#status.error")
+    assert page.locator("#mask-hair").evaluate("input => input.files[0].name") == "mask.png"
+    np.testing.assert_array_equal(download()[1], regional)
     page.get_by_text("Clear hair mask").click()
     wait()
     np.testing.assert_array_equal(download()[1], normal)
@@ -180,6 +186,44 @@ def exercise(page):
         return Math.max(...rgba.filter((_, i) => i % 4 === 0).map(v => Math.abs(v - 128)));
     }""")
     assert error < 5, error
+
+    # A format decoded by the browser must use the photo's actual dimensions.
+    source = {"name": "landscape.svg", "mimeType": "image/svg+xml",
+              "buffer": b'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">'
+                        b'<rect width="200" height="100" fill="#888"/></svg>'}
+    page.set_input_files("#file", source)
+    wait()
+    name, landscape = download()
+    assert name.startswith("landscape-") and landscape.shape[:2] == (800, 1600)
+    # A canvas readback failure after a successful decode must leave the picker usable.
+    page.evaluate("""() => {
+        const original = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+            if (this.canvas.width === 200 && this.canvas.height === 100) {
+                CanvasRenderingContext2D.prototype.getImageData = original;
+                throw new Error("Canvas readback failed");
+            }
+            return original.apply(this, args);
+        };
+    }""")
+    page.set_input_files("#file", source)
+    page.wait_for_selector("#status.error")
+    assert page.locator("#empty").is_visible() and page.locator("#busy").is_hidden()
+
+    # Separate incoming shares must keep their names and pixels until consumed.
+    shares = page.evaluate("""async () => {
+        const image = await (await fetch("sample.jpg")).blob();
+        return Promise.all(["first", "second"].map(async name => {
+            const form = new FormData();
+            form.append("image", image, name + ".jpg");
+            return (await fetch("share-target", {method: "POST", body: form})).url;
+        }));
+    }""")
+    assert shares[0] != shares[1]
+    for url, expected in zip(shares, ("first-", "second-")):
+        page.goto(url)
+        wait()
+        assert download()[0].startswith(expected)
 
 
 if __name__ == "__main__":

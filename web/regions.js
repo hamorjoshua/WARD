@@ -30,6 +30,7 @@ export function maskControls(container, defaults, state, worker, render, status)
     const input = group.querySelector("input");
     const controls = group.querySelector("div");
     group.disabled = !state.loaded;
+    let appliedFiles;
     function replace(mask) {
       worker.postMessage({ type: "mask", id: state.loadId, name, ...mask }, mask ? [mask.bytes] : []);
       if (mask) state.regions[name] = { angle, spacing };
@@ -42,21 +43,29 @@ export function maskControls(container, defaults, state, worker, render, status)
       render();
     }
     input.onchange = async () => {
-      const file = input.files[0];
+      const files = input.files;
+      const file = files[0];
       if (!file) return;
       group.disabled = true;
       try {
         const mask = await grayscale(file);
-        if (group.isConnected) replace(mask);
+        if (group.isConnected) {
+          replace(mask);
+          appliedFiles = files;
+        }
       } catch {
         if (group.isConnected) {
-          input.value = "";
-          replace(null);
+          if (appliedFiles) input.files = appliedFiles;
+          else input.value = "";
           status("Could not read this mask. Try a grayscale PNG.", true);
         }
       } finally { group.disabled = false; }
     };
-    group.querySelector("button").onclick = () => { input.value = ""; replace(null); };
+    group.querySelector("button").onclick = () => {
+      appliedFiles = null;
+      input.value = "";
+      replace(null);
+    };
     for (const [key, title, min, max, step, value, unit] of [
       ["angle", "Rotation", -90, 90, 1, angle, "°"],
       ["spacing", "Spacing", 0.5, 2, 0.05, spacing, "×"],

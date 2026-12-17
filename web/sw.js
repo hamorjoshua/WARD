@@ -10,15 +10,23 @@ const SHELL_CACHE = `${APP_ID}-shell-${BUILD}`;
 const ENGINE_CACHE = `${APP_ID}-engine-${ENGINE_VERSION}`;
 const SHARE_CACHE = `${APP_ID}-share`;
 
+// Resolve paths relative to the deployed app (including project Pages subpaths).
+const absolute = (path) => new URL(path, self.registration.scope).href;
+const resources = new Map();
+for (const path of SHELL) resources.set(absolute(path), SHELL_CACHE);
+for (const path of ENGINE) resources.set(absolute(path), ENGINE_CACHE);
+
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
-    await (await caches.open(SHELL_CACHE)).addAll(SHELL);
-    // The engine (~28 MB) is versioned separately so app updates don't
-    // re-download it. A failure here only costs offline support.
+    const shell = await caches.open(SHELL_CACHE);
+    await shell.addAll(SHELL.map((path) => new Request(absolute(path), { cache: "reload" })));
+    // A waiting worker must be usable offline before it replaces the current
+    // one. Keep completed runtime downloads so a later install can resume.
     const engine = await caches.open(ENGINE_CACHE);
-    const missing = [];
-    for (const url of ENGINE) if (!(await engine.match(url))) missing.push(url);
-    await engine.addAll(missing).catch((e) => console.warn("Engine precache failed", e));
+    await Promise.all(ENGINE.map(async (path) => {
+      const url = absolute(path);
+      if (!(await engine.match(url))) await engine.add(new Request(url, { cache: "reload" }));
+    }));
   })());
 });
 
@@ -39,13 +47,19 @@ self.addEventListener("message", (event) => {
 async function receiveShare(request) {
   const form = await request.formData();
   const file = form.get("image");
+  const app = new URL("./", self.registration.scope);
   if (file && typeof file !== "string") {
     const cache = await caches.open(SHARE_CACHE);
-    await cache.put(new URL("shared-image", self.registration.scope), new Response(file, {
+    const id = crypto.randomUUID();
+    await cache.put(new URL(`shared-image-${id}`, self.registration.scope), new Response(file, {
       headers: { "content-type": file.type, "x-file-name": encodeURIComponent(file.name || "shared") },
     }));
+    // Bound storage if a share target tab is closed before it reads the file.
+    const pending = await cache.keys();
+    await Promise.all(pending.slice(0, -8).map(old => cache.delete(old)));
+    app.searchParams.set("shared", id);
   }
-  return Response.redirect(new URL("./?shared=1", self.registration.scope).href, 303);
+  return Response.redirect(app.href, 303);
 }
 
 self.addEventListener("fetch", (event) => {
@@ -53,18 +67,21 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (request.method === "POST" && url.pathname.endsWith("/share-target")) {
+  if (request.method === "POST" && url.pathname === new URL("share-target", self.registration.scope).pathname) {
     event.respondWith(receiveShare(request));
     return;
   }
   if (request.method !== "GET") return;
 
+  // Only handle the manifest shipped with this worker. CacheStorage.match()
+  // also searches other apps, pending updates and in-flight share payloads.
+  url.search = "";
+  const key = url.href;
+  const cacheName = resources.get(key);
+  if (!cacheName) return;
+
   event.respondWith((async () => {
-    if (request.mode === "navigate") {
-      const page = await caches.match(new URL("./", self.registration.scope).href, { ignoreSearch: true });
-      if (page) return page;
-    }
-    const hit = await caches.match(request, { ignoreSearch: true });
-    return hit || fetch(request);
+    const cache = await caches.open(cacheName);
+    return await cache.match(key) || fetch(request);
   })());
 });

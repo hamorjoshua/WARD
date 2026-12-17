@@ -94,9 +94,12 @@ class EngravingQuality(unittest.TestCase):
         self.assertTrue(np.all(core.estimate_foreground_mask(tiny) == 1))
 
     def test_invalid_settings_are_rejected(self):
-        for settings in (dict(line_period=0), dict(print_scale=3), dict(work_dim=0)):
-            with self.assertRaises(ValueError):
-                render(self.ramp, replace(self.params, **settings))
+        for key, value in (("line_period", 0), ("line_period", float("inf")),
+                           ("work_dim", 0), ("print_scale", 3), ("print_scale", 1.5),
+                           ("primary_angle", float("nan")), ("detail", -0.1),
+                           ("texture", 2.1), ("speckle_density", -0.1), ("border_frac", -0.1)):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                render(self.ramp, replace(self.params, **{key: value}))
 
     def test_zero_border_and_speckle_leave_no_edge_or_faint_cuts(self):
         self.assertFalse(render(np.zeros_like(self.ramp), self.params).any())

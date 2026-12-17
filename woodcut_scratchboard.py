@@ -30,7 +30,8 @@ import numpy as np
 from engraving_form import eye_detail, flow, impression
 from engraving_core import (Photo, add_region_args, build_warp, estimate_foreground_mask,
                             gblur, load_bgr, load_photo, load_regions, lowfreq_noise, prepare_photo,
-                            print_bands, recover_tones, resize_to_work_dim, smoothstep, to_bgr)
+                            print_bands, recover_tones, resize_to_work_dim, smoothstep, to_bgr,
+                            validate_controls)
 
 
 # --------------------------------------------------------------------------- #
@@ -62,6 +63,19 @@ class WoodcutParams:
     paper: bool = False             # textured colour PNG
     carved: bool = True
     print_scale: int = 1            # re-screen at 1x or 2x without changing the design
+
+    def validate(self):
+        validate_controls(self)
+        if self.contrast_gamma <= 0:
+            raise ValueError("contrast_gamma must be positive")
+        if not 0 <= self.black_clip < self.white_clip <= 1:
+            raise ValueError("black_clip must be below white_clip within [0, 1]")
+        if not 0 <= self.speckle_density <= 1:
+            raise ValueError("speckle_density must be within [0, 1]")
+        if self.border_frac < 0:
+            raise ValueError("border_frac must be nonnegative")
+        if not 0 <= self.texture <= 2 or not 0 <= self.detail <= 2:
+            raise ValueError("texture and detail must be within [0, 2]")
 
 
 def frame_edges(shape, fraction, rng):
@@ -148,8 +162,7 @@ def _gouge(phase, along, pitch, width):
 def _wood_fields(photo, p, form, tone, light, valley, texture):
     """Separate solid masses, midtone cuts and fine accents before carving."""
     shape = tone.shape
-    focus = form.field("focus", shape)
-    eyes = form.field("eyes", shape)
+    focus = form.field("focus", shape) if form.points is not None else 0.0
     # Group neighbouring tones across flat planes, retaining feature edges.
     radius = max(1.0, p.line_period * 0.51)
     broad = gblur(tone, radius)
@@ -162,12 +175,14 @@ def _wood_fields(photo, p, form, tone, light, valley, texture):
     # Fade the ruling over actual eyes. Keep the observed dark cores, glints
     # and lid boundaries. Flat skin receives few isolated scratches.
     fine = gblur(photo.gray, 0.67)
-    accent = eye_detail(photo, form)
     light *= 0.42 + 0.58*np.maximum(focus, smoothstep(0.09, 0.27, local))
     light = np.maximum(light, smoothstep(0.81, 0.95, fine))
-    light = np.maximum(light, eyes * smoothstep(0.43, 0.78, fine + 0.045*accent))
-    valley = np.maximum(valley, eyes * (1 - smoothstep(0.12, 0.32, fine + 0.055*accent)))
-    texture *= 1 - 0.9 * form.field("face", shape)
+    if form.points is not None:
+        accent = eye_detail(photo, form)
+        eyes = form.field("eyes", shape)
+        light = np.maximum(light, eyes * smoothstep(0.43, 0.78, fine + 0.045*accent))
+        valley = np.maximum(valley, eyes * (1 - smoothstep(0.12, 0.32, fine + 0.055*accent)))
+        texture *= 1 - 0.9 * form.field("face", shape)
     return tone, light, valley, texture
 
 
@@ -182,12 +197,7 @@ def _block_grain(shape, density, rng):
 def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
                                 verbose: bool = False, *, prepared: Photo | None = None,
                                 regions=None, vector: bool = False) -> np.ndarray | bytes:
-    if p.work_dim <= 0 or p.line_period <= 0:
-        raise ValueError("work_dim and line_period must be positive")
-    if not 0 <= p.black_clip < p.white_clip <= 1:
-        raise ValueError("black_clip must be below white_clip within [0, 1]")
-    if p.contrast_gamma <= 0:
-        raise ValueError("contrast_gamma must be positive")
+    p.validate()
     t0 = time.time()
     rng = np.random.default_rng(p.seed)
     photo = prepared or prepare_photo(
@@ -214,13 +224,16 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
         t = band.sample(tone)
         bend = band.sample(warp)
         if p.carved:
-            hair, cloth = band.proxy(form.hair), band.proxy(form.cloth)
-            focus = band.proxy(form.focus)
+            hair = cloth = focus = 0.0
+            if form.points is not None:
+                hair, cloth = band.proxy(form.hair), band.proxy(form.cloth)
+                focus = band.proxy(form.focus)
             # Bare highlights and dark reserves frame a series of angled cuts.
             cross = 0.18 * t * smoothstep(0.11, 0.26, t) * (1 - smoothstep(0.28, 0.53, t))
             cross *= (1 - focus) * (0.55 + 0.45 * band.proxy(form.grain))
             # Lay the hair in locks and the dark cloth in coarser facets.
-            cross += (t - cross) * (0.78*hair + 0.53*cloth) * (1-focus) * (1 - smoothstep(0.24, 0.49, t))
+            if form.points is not None:
+                cross += (t - cross) * (0.78*hair + 0.53*cloth) * (1-focus) * (1 - smoothstep(0.24, 0.49, t))
             # Change direction across a major shadow plane. Switch families
             # where the gouges already taper to avoid a broad mesh of lines.
             side = 1 - smoothstep(0.12, 0.26, t)

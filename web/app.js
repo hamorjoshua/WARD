@@ -272,7 +272,9 @@ function loadImage(blob, name) {
   els.empty.hidden = true;
   els.viewer.hidden = false;
   if (window.matchMedia("(max-width: 760px)").matches) window.scrollTo(0, 0);
-  showBusy(true, state.ready ? "Reading photo…" : "Waiting for the engine…");
+  const message = state.ready ? "Reading photo…" : "Waiting for the engine…";
+  showBusy(true, message);
+  setStatus(message);
   if (state.ready) sendSource();
 }
 
@@ -289,31 +291,30 @@ async function sendSource() {
 
 // Fallback for formats OpenCV can't read (HEIC, AVIF…): let the browser decode.
 async function sendDecodedPixels(id) {
-  let bitmap;
   try {
-    bitmap = await createImageBitmap(state.source.blob, { imageOrientation: "from-image" });
+    // Reuse the preview's decoder and its EXIF orientation. Some browsers can
+    // display formats in an <img> that their createImageBitmap cannot read.
+    await els.orig.decode();
+    if (id !== state.loadId) return;
+    const scale = Math.min(1, MAX_FALLBACK_EDGE / Math.max(els.orig.naturalWidth, els.orig.naturalHeight));
+    const width = Math.max(1, Math.round(els.orig.naturalWidth * scale));
+    const height = Math.max(1, Math.round(els.orig.naturalHeight * scale));
+    const canvas = Object.assign(document.createElement("canvas"), { width, height });
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(els.orig, 0, 0, width, height);
+    const pixels = ctx.getImageData(0, 0, width, height).data.buffer;
+    worker.postMessage({ type: "load", id, pixels, width, height }, [pixels]);
   } catch {
     if (id !== state.loadId) return;
     showBusy(false);
     URL.revokeObjectURL(state.source.url);
     state.source = null;
+    els.orig.removeAttribute("src");
     els.viewer.hidden = true;
     els.empty.hidden = false;
-    setStatus("This image format can't be read here. Try a JPEG or PNG.", true);
-    return;
+    setStatus("Could not read this photo. Try a smaller image or a JPEG or PNG.", true);
   }
-  if (id !== state.loadId) { bitmap.close?.(); return; }
-  const scale = Math.min(1, MAX_FALLBACK_EDGE / Math.max(bitmap.width, bitmap.height));
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = document.createElement("canvas");
-  Object.assign(canvas, { width, height });
-  const ctx = canvas.getContext("2d");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close?.();
-  const pixels = ctx.getImageData(0, 0, width, height).data.buffer;
-  worker.postMessage({ type: "load", id, pixels, width, height }, [pixels]);
 }
 
 function baseName(name) {
@@ -359,13 +360,26 @@ window.addEventListener("paste", (e) => {
 
 // Photos shared to the installed app from the OS share sheet (see sw.js).
 async function receiveSharedImage() {
-  if (!new URLSearchParams(location.search).has("shared") || !("caches" in window)) return;
-  history.replaceState(null, "", location.pathname);
-  const cache = await caches.open(`${config.id}-share`);
-  const res = await cache.match("shared-image");
-  if (!res) return;
-  await cache.delete("shared-image");
-  loadImage(await res.blob(), decodeURIComponent(res.headers.get("x-file-name") || "shared"));
+  const url = new URL(location.href);
+  const shared = url.searchParams.get("shared");
+  if (!shared || !("caches" in window)) return;
+  const id = state.loadId;
+  // An already installed service worker can still send the old single-slot URL.
+  const key = shared === "1" ? "shared-image" : `shared-image-${encodeURIComponent(shared)}`;
+  try {
+    const cache = await caches.open(`${config.id}-share`);
+    const res = await cache.match(key);
+    if (!res) throw new Error();
+    const blob = await res.blob();
+    const name = decodeURIComponent(res.headers.get("x-file-name") || "shared");
+    if (id === state.loadId) loadImage(blob, name);
+    await cache.delete(key);
+  } catch {
+    if (id === state.loadId) setStatus("Could not open the shared photo. Try choosing it again.", true);
+  } finally {
+    url.searchParams.delete("shared");
+    history.replaceState(null, "", url);
+  }
 }
 receiveSharedImage();
 
@@ -401,7 +415,9 @@ for (const event of ["pointerup", "pointercancel", "focusout"]) {
 function runPending() {
   if (state.rendering || !state.pending) return;
   state.rendering = true;
-  showBusy(!state.pending.draft, config.busyText || "Rendering…");
+  const message = config.busyText || "Rendering…";
+  showBusy(!state.pending.draft, message);
+  if (!state.pending.draft || els.status.classList.contains("error")) setStatus(message);
   worker.postMessage(state.pending);
   state.pending = null;
 }
