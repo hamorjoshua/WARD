@@ -110,6 +110,48 @@ For the full write-up, see
   15 % open into visible pinholes. This keeps the documented 0.0022 density
   from reading as noise.
 
+## Web app (installable PWA)
+
+`web/` holds an installable, offline-capable web app for WARD. It runs **this
+repository's own `woodcut_scratchboard.py`** in the browser via
+[Pyodide](https://pyodide.org) (CPython, NumPy and OpenCV compiled to
+WebAssembly), inside a Web Worker. The web and CLI renders are the same
+algorithm on the same decoder: on the reference portrait they differ by at
+most one grey level.
+
+- Add a photo by choosing, taking, dropping or pasting it, or share it from
+  the OS share sheet once installed. Live sliders re-render in about 3 s at
+  1600 px, and settings persist between visits.
+- Use Hold to compare, a 100 % zoom, and PNG download or share.
+- Photos never leave the device. After the first visit (a one-time download
+  of about 28 MB), the app works fully offline.
+- Slider defaults are read from the Python dataclass, so the web app and
+  the CLI cannot drift apart.
+
+Build and run it locally:
+
+```bash
+python web/build.py                 # assembles _site/ (downloads pinned Pyodide once into .cache/)
+python -m http.server -d _site 8000 # open http://localhost:8000
+```
+
+**Deploy:** `.github/workflows/pages.yml` runs the tests, builds `_site/` and
+publishes it to GitHub Pages on every push to `main`. Enable it once under
+Settings → Pages → Source: **GitHub Actions**. The app is then served at
+`https://hamorjoshua.github.io/WARD/`.
+
+| File | Role |
+| :--- | :--- |
+| `web/config.js` | App name, Python entry points and slider ranges (the only WARD-specific file besides `index.html`/manifest/icons) |
+| `web/app.js` | UI: input, controls, preview, export, install and update prompts |
+| `web/worker.js` | Loads Pyodide and bridges to the Python pipeline |
+| `web/sw.js` | Service worker: offline caches, update hand-off, share target |
+| `web/build.py` | Assembles `_site/` and bundles Pyodide (wheels verified against its lock file) |
+| `web/make_icons.py` | Regenerates the icons by running the pipeline on a lit sphere |
+
+`app.js`, `worker.js`, `sw.js`, `build.py`, `make_icons.py` and `styles.css`
+are identical in MELLAN and WARD; keep them in sync.
+
 ## Tests
 
 ```bash

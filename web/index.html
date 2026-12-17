@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en" data-app="ward">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>WARD · White-line woodcut portraits</title>
+  <meta name="description" content="Turn a portrait photo into a white-line woodcut print, entirely on your device.">
+  <meta name="theme-color" content="#111110">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="WARD">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon-192.png" alt="" width="32" height="32">
+      <div>
+        <h1>WARD</h1>
+        <p>White-line woodcut portraits</p>
+      </div>
+    </div>
+    <button id="install" class="btn ghost" hidden>Install app</button>
+  </header>
+
+  <main class="layout">
+    <section class="stage" aria-label="Preview">
+      <div id="empty" class="empty">
+        <div class="empty-inner">
+          <h2>Carve a portrait</h2>
+          <p>Drop, paste or choose a photo. A head-and-shoulders shot against a plain backdrop works best.</p>
+          <div class="empty-actions">
+            <button class="btn primary" data-pick="file">Choose photo</button>
+            <button class="btn" data-pick="camera">Take photo</button>
+            <button class="btn ghost" data-sample>Try the sample</button>
+          </div>
+          <p class="fine">Processing happens on this device. Photos are never uploaded.</p>
+        </div>
+      </div>
+
+      <div id="viewer" class="viewer" hidden>
+        <div id="canvas-wrap" class="canvas-wrap">
+          <canvas id="out" aria-label="Rendered woodcut"></canvas>
+          <img id="orig" alt="Original photo">
+        </div>
+        <div id="busy" class="busy" hidden>
+          <div class="spinner" aria-hidden="true"></div>
+          <span id="busy-text">Carving…</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel" aria-label="Settings">
+      <div class="panel-row">
+        <button class="btn" data-pick="file">New photo</button>
+        <button class="btn" data-pick="camera">Camera</button>
+        <button class="btn ghost" data-sample>Sample</button>
+      </div>
+
+      <form id="controls" class="controls" onsubmit="return false"></form>
+      <details class="advanced">
+        <summary>Advanced</summary>
+        <div id="advanced-controls" class="controls"></div>
+      </details>
+
+      <div class="panel-row">
+        <button id="compare" class="btn" disabled title="Hold to see the original photo">Compare</button>
+        <button id="zoom" class="btn" disabled aria-pressed="false">100%</button>
+        <button id="reset" class="btn ghost" type="button">Reset</button>
+      </div>
+      <div class="panel-row export">
+        <button id="download" class="btn primary" disabled>Download PNG</button>
+        <button id="share" class="btn" disabled>Share</button>
+      </div>
+
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <p class="fine">Double-click a slider to reset it. <a href="https://github.com/hamorjoshua/WARD">Source on GitHub</a></p>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" hidden role="alert">
+    A new version is ready. <button class="btn primary">Reload</button>
+  </div>
+
+  <input id="file" type="file" accept="image/*" hidden>
+  <input id="camera" type="file" accept="image/*" capture="user" hidden>
+</body>
+</html>
