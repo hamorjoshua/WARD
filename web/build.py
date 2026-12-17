@@ -75,7 +75,10 @@ def main() -> None:
             shutil.copytree(item, SITE / item.name)
         else:
             shutil.copy2(item, SITE / item.name)
-    shutil.copy2(ROOT / py_file, SITE / py_file)
+    for module in ("engraving_core.py", py_file):
+        shutil.copy2(ROOT / module, SITE / module)
+    example = next((ROOT / "examples").glob("obama_*.png"))
+    shutil.copy2(example, SITE / "proof.png")
     shutil.copy2(ROOT / "examples" / "obama.jpg", SITE / "sample.jpg")
 
     print(f"bundling Pyodide {PYODIDE_VERSION}")

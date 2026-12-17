@@ -1,0 +1,324 @@
+"""Shared, deterministic photo preparation and print geometry for WARD and MELLAN."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+
+def gblur(img: np.ndarray, sigma: float) -> np.ndarray:
+    """Calculate broad lighting fields on a smaller grid, fine detail at full size."""
+    if sigma >= 10:
+        h, w = img.shape
+        step = int(sigma / 4)
+        size = (max(1, round(w / step)), max(1, round(h / step)))
+        proxy = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+        blurred = cv2.GaussianBlur(proxy, (0, 0), sigma / step)
+        return cv2.resize(blurred, (w, h), interpolation=cv2.INTER_CUBIC)
+    return cv2.GaussianBlur(img, (0, 0), sigma)
+
+
+def smoothstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def resize_to_work_dim(img: np.ndarray, work_dim: int) -> np.ndarray:
+    h, w = img.shape[:2]
+    scale = work_dim / float(max(h, w))
+    if abs(scale - 1.0) < 1e-6:
+        return img.copy()
+    interp = cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA
+    return cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))),
+                      interpolation=interp)
+
+
+def as_u8(img):
+    if img.dtype == np.uint16:
+        return cv2.convertScaleAbs(img, alpha=1.0 / 257)
+    if img.dtype != np.uint8:
+        return cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    return img
+
+
+def to_bgr(img: np.ndarray) -> np.ndarray:
+    """Normalise a decoded image (gray, BGR or BGRA; any depth) to 8-bit BGR.
+
+    Transparent pixels are composited over white paper.
+    """
+    img = as_u8(img)
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    elif img.shape[2] == 4:
+        alpha = img[:, :, 3:4].astype(np.float32) / 255.0
+        img = (img[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
+    return np.ascontiguousarray(img)
+
+
+def load_photo(path: str) -> np.ndarray:
+    """Retain transparent cutouts and honour EXIF rotation on opaque photos."""
+    img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise FileNotFoundError(f"Could not read image: {path}")
+    if img.ndim == 2 or img.shape[2] == 3:
+        # IMREAD_UNCHANGED ignores EXIF orientation; re-read so phone photos
+        # come out upright (alpha images keep the unchanged read).
+        upright = cv2.imread(path, cv2.IMREAD_COLOR)
+        if upright is not None:
+            img = upright
+    return as_u8(img)
+
+
+def load_bgr(path: str) -> np.ndarray:
+    """Compatibility loader for callers that want alpha flattened on white."""
+    return to_bgr(load_photo(path))
+
+
+def lowfreq_noise(shape: tuple[int, int], cell: int, rng: np.random.Generator) -> np.ndarray:
+    """Smooth zero-mean, unit-std noise: a coarse random grid upsampled cubically."""
+    h, w = shape
+    gh, gw = max(2, h // cell), max(2, w // cell)
+    grid = rng.standard_normal((gh, gw)).astype(np.float32)
+    noise = cv2.resize(grid, (w, h), interpolation=cv2.INTER_CUBIC)
+    return (noise - noise.mean()) / (noise.std() + 1e-6)
+
+
+def _clean_mask(fg: np.ndarray, min_frac: float) -> np.ndarray:
+    """Fill enclosed holes and remove isolated islands."""
+    padded = np.pad(1 - fg, 1, constant_values=1)
+    cv2.floodFill(padded, None, (0, 0), 2)
+    fg = (padded[1:-1, 1:-1] != 2).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    keep = np.zeros(n, np.uint8)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_frac * fg.size
+    return keep[labels]
+
+
+def _refine_mask(mask: np.ndarray, guide: np.ndarray) -> np.ndarray:
+    """Fit a local linear matte to the source, keeping hair edges in focus."""
+    radius = max(2, round(max(mask.shape) / 320))
+    size = (2 * radius + 1,) * 2
+
+    def mean(x):
+        return cv2.blur(x, size)
+
+    y = guide.astype(np.float32) / 255.0
+    my, mm = mean(y), mean(mask)
+    slope = (mean(y * mask) - my * mm) / (mean(y * y) - my * my + 0.0016)
+    refined = mean(slope) * y + mean(mm - slope * my)
+    return smoothstep(0.25, 0.75, refined)
+
+
+def _portrait_seeds(shape):
+    """Soft head and shoulder prior when a busy backdrop confuses colour seeding."""
+    h, w = shape
+    y, x = np.ogrid[:h, :w]
+    y, x = (y + 0.5) / h, np.abs((x + 0.5) / w - 0.5)
+    head = (x / 0.24) ** 2 + ((y - 0.35) / 0.34) ** 2 < 1
+    torso = (y > 0.47) & (x < np.minimum(0.485, 0.07 + (y - 0.47) * 1.7))
+    seeds = np.full(shape, cv2.GC_PR_BGD, np.uint8)
+    seeds[head | torso] = cv2.GC_PR_FGD
+    seeds[(x > 0.47) & (y < 0.45)] = cv2.GC_BGD
+    return seeds
+
+
+def _segment(small, seeds, iterations):
+    cv2.setRNGSeed(12345)
+    try:
+        cv2.grabCut(small, seeds, None, None, None, iterations, cv2.GC_INIT_WITH_MASK)
+    except cv2.error:
+        return np.zeros(seeds.shape, np.uint8)
+    fg = seeds & 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    return _clean_mask(cv2.morphologyEx(fg, cv2.MORPH_CLOSE, kernel), 0.01)
+
+
+def estimate_foreground_mask(img_bgr: np.ndarray, iterations: int = 5) -> np.ndarray:
+    """Seed GrabCut from upper side strips, allowing hair to run off the top."""
+    h, w = img_bgr.shape[:2]
+    if min(h, w) < 8 or max(h, w) > 20 * min(h, w):
+        return np.ones((h, w), np.float32)
+    small = resize_to_work_dim(img_bgr, 500)
+    sh, sw = small.shape[:2]
+    x, y = max(1, round(0.04 * sw)), max(1, round(0.03 * sh))
+    sides = np.zeros((sh, sw), bool)
+    sides[:, :x] = sides[:, -x:] = True
+    sample = sides.copy()
+    sample[int(sh * 0.48):] = False
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    ref = lab[sample]
+    center = np.median(ref, axis=0)
+    spread = np.maximum(np.median(np.abs(ref - center), axis=0) * 1.48,
+                        np.array([4, 2, 2], np.float32))
+    distance = np.linalg.norm((lab - center) / spread, axis=-1)
+    edge = sides.copy()
+    edge[:y] = edge[-y:] = True
+    mask = np.full((sh, sw), cv2.GC_PR_FGD, np.uint8)
+    mask[edge & (distance < 6)] = cv2.GC_PR_BGD
+    sample[:y] = True
+    mask[sample & (distance < 3.5)] = cv2.GC_BGD
+
+    fg = _segment(small, mask, iterations)
+    # With several background colours, a dark uniform or hat can match one
+    # side of the backdrop. Retry only when the first selection is suspect.
+    torso = fg[int(sh * 0.72):, int(sw * 0.35):int(sw * 0.65)]
+    busy = np.any(spread > (18, 7, 7))
+    if busy and (torso.mean() < 0.45 or fg.mean() < 0.22):
+        alternative = _segment(small, _portrait_seeds(fg.shape), iterations)
+        if alternative.mean() > fg.mean():
+            fg = alternative
+    # A failed selection should never cut a synthetic ellipse out of the photo.
+    if fg.mean() < 0.035:
+        return np.ones((h, w), np.float32)
+    mask = cv2.resize(fg.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+    return _refine_mask(mask, cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY))
+
+
+@dataclass
+class Photo:
+    gray: np.ndarray
+    smooth: np.ndarray
+    fg: np.ndarray
+    illumination: np.ndarray
+    relief: np.ndarray
+
+
+def balance_exposure(gray, fg):
+    """Open up dim and hazy photos without stretching near-flat sensor noise."""
+    sample = gray[::3, ::3][fg[::3, ::3] > 0.5]
+    if not sample.size:
+        return gray
+    lo, hi = np.percentile(sample, [1, 99])
+    span = float(hi - lo)
+    amount = float(smoothstep(14, 52, span) * (1 - smoothstep(138, 212, span)))
+    if amount <= 0:
+        return gray
+    gain = min(3.7, 210 / span)
+    offset = 14 - gain * lo
+    table = np.arange(256, dtype=np.float32)
+    mapped = np.clip(table * gain + offset, 0, 255)
+    table += (mapped - table) * amount
+    return cv2.LUT(gray, np.rint(table).astype(np.uint8))
+
+
+def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
+                  auto_exposure: bool = True) -> Photo:
+    """Prepare only source-dependent fields. The web worker reuses them between proofs."""
+    img_bgr = as_u8(img_bgr)
+    if (isolate and img_bgr.ndim == 3 and img_bgr.shape[2] == 4
+            and img_bgr[:, :, 3].min() < 255):
+        # Use a supplied cutout as-is, including its soft edges and interior
+        # holes. Premultiply first so hidden RGB cannot bleed into the artwork.
+        alpha = img_bgr[:, :, 3].astype(np.float32) / 255
+        premul = cv2.cvtColor(img_bgr, cv2.COLOR_BGRA2GRAY) * alpha
+        fg = np.clip(resize_to_work_dim(alpha, work_dim), 0, 1)
+        lum = resize_to_work_dim(premul, work_dim)
+        # Extend the nearest tones a few pixels under the matte for the filters.
+        edge = gblur(lum, 4) / np.maximum(gblur(fg, 4), 1e-4)
+        gray = np.clip(lum + (1 - fg) * edge, 0, 255).astype(np.uint8)
+    else:
+        img = resize_to_work_dim(to_bgr(img_bgr), work_dim)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        fg = estimate_foreground_mask(img) if isolate else np.ones(gray.shape, np.float32)
+    if auto_exposure:
+        gray = balance_exposure(gray, fg)
+    smooth = cv2.bilateralFilter(gray, d=7, sigmaColor=20, sigmaSpace=5).astype(np.float32) / 255.0
+
+    # Normalized convolution prevents a bright wall from casting a false
+    # shadow over the cheek or pulling the screens along the silhouette.
+    weighted = smooth * fg
+
+    def local_light(sigma):
+        sigma = max(1, sigma * work_dim / 1600)
+        weight = gblur(fg, sigma)
+        return np.clip(gblur(weighted, sigma) / np.maximum(weight, 0.03), 0, 1)
+
+    illumination = local_light(106)
+    relief = 0.60 * local_light(51) + 0.40 * local_light(17)
+    return Photo(gray.astype(np.float32) / 255.0, smooth, fg, illumination, relief)
+
+
+def recover_tones(photo: Photo, lift: float, detail: float) -> np.ndarray:
+    """Blend reflected light with exposure-normalized subject tones."""
+    y = photo.smooth
+    ratio = (y + 0.06) / (photo.illumination + 0.46)
+    # Ignore the backdrop and bound the stretch so flat patches and camera
+    # noise can't consume the entire tonal range.
+    samples = ratio[::3, ::3][photo.fg[::3, ::3] > 0.5]
+    lo, hi = np.percentile(samples if samples.size else ratio, [1, 99])
+    black, white = min(float(lo), 0.29), max(float(hi), 0.72)
+    recovered = np.clip((ratio - black) / (white - black), 0, 1)
+    # Preserve the endpoints of the tonal range.
+    recovered = np.clip(recovered, y ** 1.45, y ** 0.55)
+    base = y + lift * (recovered - y)
+    structure = y - photo.relief
+    return np.clip(base + detail * 0.32 * structure, 0, 1)
+
+
+def build_warp(photo: Photo, strength: float, wobble: float, rng) -> np.ndarray:
+    """Bend the screen over large planes while keeping small strokes legible."""
+    h, w = photo.gray.shape
+    x = (np.arange(w, dtype=np.float32) + 0.5 - 0.5 * w) / (0.5 * w)
+    # A broad convex sweep under the relief makes the cuts wrap around
+    # the figure. Keep the curvature shallow toward the shoulders.
+    y = (np.arange(h, dtype=np.float32)[:, None] + 0.5) / h
+    arch = min(h, w) * (0.055 + 0.062 * np.cos(3.9 * (y - 0.25))) * x ** 2
+    # Reduce displacement on small canvases to keep steep edges readable.
+    scale = max(h, w) / 1600
+    bend = strength * min(1.0, scale) * 2.05
+    noise = lowfreq_noise((h, w), max(24, round(48 * scale)), rng)
+    return bend * (photo.relief - 0.45) - arch * min(1, strength / 16) + wobble * noise
+
+
+def triangle_wave(u, period):
+    """Distance from a stroke centre, in half-periods."""
+    cycles = u / period
+    return np.abs((cycles - np.floor(cycles)) * 2.0 - 1.0)
+
+
+def coverage(wave, width, aa):
+    """Pixel overlap with a periodic stripe, including subpixel strokes and gaps.
+
+    The edge ramp alone misprints a zero-width stroke as a grey hairline.
+    Limit it by both the available ink and the available gap within one pixel.
+    """
+    edge = (width - wave) / aa + 0.5
+    return np.clip(edge, np.maximum(0, 1 - 2 * (1 - width) / aa),
+                   np.minimum(1, 2 * width / aa))
+
+
+class Band:
+    """Sample smooth fields in strips, then cut the actual lines at print resolution."""
+
+    def __init__(self, shape, start, stop, scale):
+        self.scale = scale
+        self.rows = slice(start, stop)
+        self.x = (np.arange(shape[1] * scale, dtype=np.float32)[None, :] + 0.5) / scale - 0.5
+        self.y = (np.arange(start, stop, dtype=np.float32)[:, None] + 0.5) / scale - 0.5
+        if scale != 1:
+            self.maps = cv2.convertMaps(*np.broadcast_arrays(self.x, self.y), cv2.CV_16SC2)
+
+    def sample(self, field):
+        if self.scale == 1:
+            return field[self.rows]
+        return cv2.remap(field, *self.maps, interpolation=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)
+
+    def screen(self, angle, period, warp, width, softness=1.0):
+        t = np.deg2rad(angle)
+        phase = self.x * np.float32(np.sin(t)) + self.y * np.float32(np.cos(t)) + warp
+        aa = min(1.0, 2.0 * softness / (period * self.scale))
+        return coverage(triangle_wave(phase, period), width, aa)
+
+
+def print_bands(shape, scale, paint):
+    if scale not in (1, 2):
+        raise ValueError("print_scale must be 1 or 2")
+    h, w = shape
+    out = np.empty((h * scale, w * scale), np.uint8)
+    # Bound temporary memory even for 4800 px square exports in WebAssembly.
+    for start in range(0, len(out), 128):
+        band = Band(shape, start, min(start + 128, len(out)), scale)
+        out[band.rows] = np.clip(paint(band) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    return out
