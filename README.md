@@ -191,7 +191,8 @@ python web/build.py                 # assembles _site/ (downloads pinned Pyodide
 python -m http.server -d _site 8000 # open http://localhost:8000
 ```
 
-Pull requests targeting `main` run the Python tests and build the web app.
+Pull requests targeting `main` run the Python tests, build the web app and
+exercise the studio in Chromium, including an offline reload and export.
 Pushes to `main` also publish the build to GitHub Pages. Enable it once under
 Settings → Pages → Source: **GitHub Actions**. The app is then served at
 `https://hamorjoshua.github.io/WARD/`.

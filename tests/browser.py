@@ -211,26 +211,28 @@ def exercise(page):
     assert page.locator("#empty").is_visible() and page.locator("#busy").is_hidden()
 
     # Separate incoming shares must keep their names and pixels until consumed.
-    shares = page.evaluate("""async () => {
-        const image = await (await fetch("sample.jpg")).blob();
-        return Promise.all(["first", "second"].map(async name => {
-            const form = new FormData();
-            form.append("image", image, name + ".jpg");
-            return (await fetch("share-target", {method: "POST", body: form})).url;
-        }));
-    }""")
+    shares = []
+    for path in ("sample.jpg", "icons/icon-512.png"):
+        with page.expect_response(lambda r: r.url.endswith("/share-target") and r.status == 303) as redirect:
+            page.evaluate("""async path => {
+                const form = new FormData();
+                form.append("image", await (await fetch(path)).blob(), path.split("/").pop());
+                await fetch("share-target", {method: "POST", body: form});
+            }""", path)
+        shares.append(redirect.value.headers["location"])
     assert shares[0] != shares[1]
-    for url, expected in zip(shares, ("first-", "second-")):
+    for url, expected, width in zip(shares, ("sample-", "icon-512-"), (1084, 1600)):
         page.goto(url)
         wait()
-        assert download()[0].startswith(expected)
+        name, print_image = download()
+        assert name.startswith(expected) and print_image.shape[:2] == (1600, width)
 
 
 if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(ROOT / "_site"))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(executable_path=which("chromium"))
+        browser = pw.chromium.launch(executable_path=which("chromium") or which("google-chrome"))
         try:
             tab = browser.new_page()
             tab.goto(f"http://127.0.0.1:{server.server_port}/")
