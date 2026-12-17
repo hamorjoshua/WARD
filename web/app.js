@@ -1,4 +1,5 @@
 import config from "./config.js";
+import { drawPreview } from "./preview.js";
 
 const $ = (sel) => document.querySelector(sel);
 const STORE_KEY = `${config.id}-params`;
@@ -10,6 +11,9 @@ const els = {
   wrap: $("#canvas-wrap"),
   out: $("#out"),
   orig: $("#orig"),
+  print: $("#print"),
+  styles: $("#styles"),
+  dimensions: $("#dimensions"),
   busy: $("#busy"),
   busyText: $("#busy-text"),
   status: $("#status"),
@@ -35,7 +39,7 @@ const state = {
   loaded: false,       // the worker holds the current source
   rendering: false,
   pending: false,
-  full: null,          // full-resolution output canvas (export source)
+  full: null,          // latest decoded print { image, blob, url }
   actualSize: false,
 };
 
@@ -52,8 +56,9 @@ worker.onmessage = ({ data }) => {
       state.ready = true;
       state.defaults = data.defaults;
       state.params = { ...data.defaults, ...loadSaved() };
+      buildStyles();
       buildControls();
-      setStatus("Ready. Everything runs on this device; photos are never uploaded.");
+      setStatus("Ready. Photos stay on this device.");
       if (state.source) sendSource();
       break;
     case "loaded":
@@ -68,14 +73,20 @@ worker.onmessage = ({ data }) => {
       onResult(data);
       break;
     case "error":
+      if (data.stage !== "init" && data.id !== state.loadId) return;
       state.rendering = false;
+      if (state.pending) { requestRender(); return; }
       showBusy(false);
       setStatus(`Error: ${data.message}`, true);
       console.error(data.message);
       break;
   }
 };
-worker.onerror = (e) => setStatus(`The engine failed to start: ${e.message || e}`, true);
+worker.onerror = () => {
+  showBusy(false);
+  setOutputEnabled(false);
+  setStatus("The engine stopped. Reload and try a smaller working size.", true);
+};
 
 setStatus("Loading the engine. The first visit downloads about 28 MB, then it works offline.");
 worker.postMessage({ type: "init", ...config });
@@ -83,7 +94,17 @@ worker.postMessage({ type: "init", ...config });
 // ---------------------------------------------------------------- controls
 
 function loadSaved() {
-  try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch { return {}; }
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE_KEY)) || {};
+    const valid = {};
+    for (const { key, type, min, max } of config.params) {
+      const value = saved[key];
+      if (type === "toggle" ? typeof value === "boolean"
+          : Number.isFinite(value) && value >= min && value <= max) valid[key] = value;
+    }
+    if (saved.print_scale === 2) valid.print_scale = 2;
+    return valid;
+  } catch { return {}; }
 }
 function save() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(state.params)); } catch { /* private mode */ }
@@ -94,7 +115,50 @@ function formatValue(spec, v) {
   return `${Number(v).toFixed(digits)}${spec.unit || ""}`;
 }
 
+const sizeButtons = [...document.querySelectorAll("[data-scale]")];
+const keepOnStyleChange = ["work_dim", "print_scale", "isolate", "auto_exposure", "seed"];
+
+function buildStyles() {
+  for (const style of config.styles) {
+    const button = document.createElement("button");
+    button.textContent = style.name;
+    button.addEventListener("click", () => {
+      const keep = Object.fromEntries(keepOnStyleChange.map(k => [k, state.params[k]]));
+      state.params = { ...state.defaults, ...style.params, ...keep };
+      save();
+      buildControls();
+      if (state.source) requestRender();
+      else loadSample();
+    });
+    els.styles.append(button);
+  }
+  for (const button of sizeButtons) {
+    button.disabled = false;
+    button.addEventListener("click", () => {
+      const scale = Number(button.dataset.scale);
+      if (scale === state.params.print_scale) return;
+      state.params.print_scale = scale;
+      save();
+      requestRender();
+    });
+  }
+}
+
+function updateChoices() {
+  for (const [i, button] of [...els.styles.children].entries()) {
+    const target = { ...state.defaults, ...config.styles[i].params };
+    const matches = config.params.every(({ key }) =>
+      keepOnStyleChange.includes(key) || target[key] === state.params[key]);
+    button.setAttribute("aria-pressed", String(matches));
+  }
+  for (const button of sizeButtons) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.scale) === state.params.print_scale));
+  }
+  els.dimensions.textContent = `${state.params.work_dim * state.params.print_scale} px long edge`;
+}
+
 function buildControls() {
+  updateChoices();
   els.controls.replaceChildren();
   els.advanced.replaceChildren();
   for (const spec of config.params) {
@@ -104,7 +168,9 @@ function buildControls() {
     row.className = spec.type === "toggle" ? "control toggle" : "control";
 
     if (spec.type === "toggle") {
-      row.innerHTML = `<label for="${id}">${spec.label}</label><input type="checkbox" id="${id}" role="switch">`;
+      row.innerHTML = `<label for="${id}">${spec.label}
+        ${spec.help ? `<span class="help">${spec.help}</span>` : ""}</label>
+        <input type="checkbox" id="${id}" role="switch">`;
       const input = row.querySelector("input");
       input.checked = Boolean(state.params[spec.key]);
       input.addEventListener("change", () => {
@@ -151,23 +217,33 @@ function loadImage(blob, name) {
   if (!blob) return;
   if (state.source?.url) URL.revokeObjectURL(state.source.url);
   state.source = { blob, name: baseName(name), url: URL.createObjectURL(blob) };
-  state.loaded = false;
+  state.loadId++;
+  state.rendering = state.pending = state.loaded = false;
+  if (state.full) URL.revokeObjectURL(state.full.url);
   state.full = null;
+  if (state.actualSize) toggleZoom();
+  els.print.removeAttribute("src");
+  els.viewer.classList.remove("comparing");
   setOutputEnabled(false);
   els.orig.src = state.source.url;
   els.orig.onload = layoutPreview;
   els.viewer.classList.add("no-output");
   els.empty.hidden = true;
   els.viewer.hidden = false;
+  if (window.matchMedia("(max-width: 760px)").matches) window.scrollTo(0, 0);
   showBusy(true, state.ready ? "Reading photo…" : "Waiting for the engine…");
   if (state.ready) sendSource();
 }
 
 // Preferred path: hand the original bytes to OpenCV, exactly like the CLI.
 async function sendSource() {
-  const id = ++state.loadId;
-  const bytes = await state.source.blob.arrayBuffer();
-  worker.postMessage({ type: "load", id, bytes }, [bytes]);
+  const id = state.loadId;
+  try {
+    const bytes = await state.source.blob.arrayBuffer();
+    if (id === state.loadId) worker.postMessage({ type: "load", id, bytes }, [bytes]);
+  } catch {
+    if (id === state.loadId) sendDecodedPixels(id);
+  }
 }
 
 // Fallback for formats OpenCV can't read (HEIC, AVIF…): let the browser decode.
@@ -176,15 +252,19 @@ async function sendDecodedPixels(id) {
   try {
     bitmap = await createImageBitmap(state.source.blob, { imageOrientation: "from-image" });
   } catch {
+    if (id !== state.loadId) return;
     showBusy(false);
+    URL.revokeObjectURL(state.source.url);
+    state.source = null;
     els.viewer.hidden = true;
     els.empty.hidden = false;
     setStatus("This image format can't be read here. Try a JPEG or PNG.", true);
     return;
   }
+  if (id !== state.loadId) { bitmap.close?.(); return; }
   const scale = Math.min(1, MAX_FALLBACK_EDGE / Math.max(bitmap.width, bitmap.height));
-  const width = Math.round(bitmap.width * scale);
-  const height = Math.round(bitmap.height * scale);
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
   const canvas = document.createElement("canvas");
   Object.assign(canvas, { width, height });
   const ctx = canvas.getContext("2d");
@@ -209,11 +289,18 @@ for (const input of [els.file, els.camera]) {
 document.querySelectorAll("[data-pick]").forEach((b) =>
   b.addEventListener("click", () => (b.dataset.pick === "camera" ? els.camera : els.file).click()));
 
-document.querySelectorAll("[data-sample]").forEach((b) =>
-  b.addEventListener("click", async () => {
+async function loadSample() {
+  const id = state.loadId;
+  try {
     const res = await fetch("sample.jpg");
-    loadImage(await res.blob(), "sample");
-  }));
+    if (!res.ok) throw new Error();
+    const blob = await res.blob();
+    if (id === state.loadId) loadImage(blob, "sample");
+  } catch {
+    if (id === state.loadId) setStatus("Could not load the sample. Try choosing a photo.", true);
+  }
+}
+document.querySelectorAll("[data-sample]").forEach(b => b.addEventListener("click", loadSample));
 
 // Drag and drop anywhere on the page, and paste from the clipboard.
 window.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
@@ -244,67 +331,86 @@ receiveSharedImage();
 // ----------------------------------------------------------------- render
 
 function requestRender() {
+  updateChoices();
+  setOutputEnabled(false);
+  setCompare(false);
   if (!state.ready || !state.loaded) return;
   if (state.rendering) { state.pending = true; return; }
   state.rendering = true;
   state.pending = false;
   showBusy(true, config.busyText || "Rendering…");
-  worker.postMessage({ type: "render", params: { ...state.params } });
+  worker.postMessage({ type: "render", id: state.loadId, params: { ...state.params } });
 }
 
-function onResult({ width, height, gray, ms }) {
-  state.rendering = false;
-  const g = new Uint8Array(gray);
-  const rgba = new Uint8ClampedArray(width * height * 4);
-  for (let i = 0, j = 0; i < g.length; i++, j += 4) {
-    rgba[j] = rgba[j + 1] = rgba[j + 2] = g[i];
-    rgba[j + 3] = 255;
+async function onResult({ id, png, ms }) {
+  if (id !== state.loadId) return;
+  if (state.pending) {
+    state.rendering = false;
+    requestRender();
+    return;
   }
-  const full = document.createElement("canvas");
-  Object.assign(full, { width, height });
-  full.getContext("2d").putImageData(new ImageData(rgba, width, height), 0, 0);
-  state.full = full;
+  const blob = new Blob([png], { type: "image/png" });
+  const url = URL.createObjectURL(blob);
+  const image = new Image();
+  image.src = url;
+  try {
+    await image.decode();
+  } catch {
+    URL.revokeObjectURL(url);
+    if (id !== state.loadId) return;
+    state.rendering = false;
+    if (state.pending) { requestRender(); return; }
+    showBusy(false);
+    setStatus("Could not display the print. Try a smaller size.", true);
+    return;
+  }
+  // The photo or controls may have changed while the PNG was decoding.
+  if (id !== state.loadId || state.pending) {
+    URL.revokeObjectURL(url);
+    if (id === state.loadId) {
+      state.rendering = false;
+      requestRender();
+    }
+    return;
+  }
+  state.rendering = false;
+  if (state.full) URL.revokeObjectURL(state.full.url);
+  state.full = { image, blob, url };
+  els.print.src = url;
   els.viewer.classList.remove("no-output");
   layoutPreview();
   setOutputEnabled(true);
-  setStatus(`Rendered ${width}×${height} in ${(ms / 1000).toFixed(1)} s.`);
-  if (state.pending) requestRender();
-  else showBusy(false);
+  showBusy(false);
+  const size = `${image.naturalWidth} × ${image.naturalHeight} px`;
+  els.dimensions.textContent = size;
+  setStatus(`Rendered ${size} in ${(ms / 1000).toFixed(1)} s.`);
 }
 
 // The preview is drawn at screen resolution with stepwise halving: letting
 // the browser scale a 1600 px render in one go produces heavy moiré.
 function layoutPreview() {
-  const srcW = state.full?.width || els.orig.naturalWidth;
-  const srcH = state.full?.height || els.orig.naturalHeight;
+  const srcW = state.full?.image.naturalWidth || els.orig.naturalWidth;
+  const srcH = state.full?.image.naturalHeight || els.orig.naturalHeight;
   if (!srcW || !srcH) return;
   const pad = 32;
   const scale = state.actualSize ? 1 : Math.min(1, (els.wrap.clientWidth - pad) / srcW,
                                                    (els.wrap.clientHeight - pad) / srcH);
   const cssW = Math.max(1, Math.floor(srcW * scale));
   const cssH = Math.max(1, Math.floor(srcH * scale));
-  for (const el of [els.out, els.orig]) {
+  for (const el of [els.out, els.orig, els.print]) {
     el.style.width = `${cssW}px`;
     el.style.height = `${cssH}px`;
   }
-  if (!state.full) return;
+  els.print.hidden = !state.actualSize;
+  els.out.hidden = state.actualSize;
+  if (!state.full || state.actualSize) return;
+  els.wrap.scrollTo(0, 0);
 
   const dpr = window.devicePixelRatio || 1;
-  const w = Math.min(srcW, Math.round(cssW * dpr));
-  const h = Math.min(srcH, Math.round(cssH * dpr));
-  let src = state.full;
-  while (src.width >= 2 * w && src.height >= 2 * h) {
-    const half = document.createElement("canvas");
-    Object.assign(half, { width: Math.ceil(src.width / 2), height: Math.ceil(src.height / 2) });
-    const hctx = half.getContext("2d");
-    hctx.imageSmoothingQuality = "high";
-    hctx.drawImage(src, 0, 0, half.width, half.height);
-    src = half;
-  }
-  Object.assign(els.out, { width: w, height: h });
-  const ctx = els.out.getContext("2d");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(src, 0, 0, w, h);
+  const w = Math.max(1, Math.min(srcW, Math.round(cssW * dpr)));
+  const h = Math.max(1, Math.min(srcH, Math.round(cssH * dpr)));
+  const pitch = Math.max(w, h) * state.params.line_period / state.params.work_dim;
+  drawPreview(state.full.image, els.out, w, h, pitch);
 }
 new ResizeObserver(() => layoutPreview()).observe(els.wrap);
 
@@ -325,16 +431,13 @@ function setOutputEnabled(on) {
 
 // ----------------------------------------------------------------- output
 
-function outputBlob() {
-  return new Promise((resolve) => state.full.toBlob(resolve, "image/png"));
-}
 function outputName() {
   return `${state.source?.name || "portrait"}-${config.outputSuffix}.png`;
 }
 
-els.download.addEventListener("click", async () => {
+els.download.addEventListener("click", () => {
   if (!state.full) return;
-  const url = URL.createObjectURL(await outputBlob());
+  const url = URL.createObjectURL(state.full.blob);
   const a = Object.assign(document.createElement("a"), { href: url, download: outputName() });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
@@ -342,7 +445,7 @@ els.download.addEventListener("click", async () => {
 
 els.share.addEventListener("click", async () => {
   if (!state.full) return;
-  const file = new File([await outputBlob()], outputName(), { type: "image/png" });
+  const file = new File([state.full.blob], outputName(), { type: "image/png" });
   if (navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file], title: `${config.name} ${config.outputSuffix}` }); }
     catch (e) { if (e.name !== "AbortError") setStatus(`Share failed: ${e.message}`, true); }
@@ -360,15 +463,21 @@ for (const ev of ["pointerup", "pointerleave", "pointercancel"]) {
 }
 els.compare.addEventListener("keydown", (e) => { if (e.key === " " || e.key === "Enter") setCompare(true); });
 els.compare.addEventListener("keyup", () => setCompare(false));
+els.compare.addEventListener("blur", () => setCompare(false));
 els.compare.addEventListener("contextmenu", (e) => e.preventDefault());
 
-els.zoom.addEventListener("click", () => {
+function toggleZoom() {
   state.actualSize = !state.actualSize;
   els.viewer.classList.toggle("actual-size", state.actualSize);
   els.zoom.setAttribute("aria-pressed", String(state.actualSize));
   els.zoom.textContent = state.actualSize ? "Fit" : "100%";
   layoutPreview();
-});
+  if (state.actualSize) {
+    els.wrap.scrollLeft = (els.wrap.scrollWidth - els.wrap.clientWidth) / 2;
+    els.wrap.scrollTop = Math.max(0, els.wrap.scrollHeight * 0.4 - els.wrap.clientHeight / 2);
+  }
+}
+els.zoom.addEventListener("click", toggleZoom);
 
 // ---------------------------------------------------- install & updates
 

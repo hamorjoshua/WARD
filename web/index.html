@@ -29,9 +29,12 @@
   <main class="layout">
     <section class="stage" aria-label="Preview">
       <div id="empty" class="empty">
+        <button class="example" data-sample aria-label="Open the sample portrait">
+          <img src="proof.png" alt="Sample print at the default settings">
+        </button>
         <div class="empty-inner">
           <h2>Carve a portrait</h2>
-          <p>Drop, paste or choose a photo. A head-and-shoulders shot against a plain backdrop works best.</p>
+          <p>Drop, paste or choose a portrait with a simple backdrop.</p>
           <div class="empty-actions">
             <button class="btn primary" data-pick="file">Choose photo</button>
             <button class="btn" data-pick="camera">Take photo</button>
@@ -44,7 +47,12 @@
       <div id="viewer" class="viewer" hidden>
         <div id="canvas-wrap" class="canvas-wrap">
           <canvas id="out" aria-label="Rendered woodcut"></canvas>
+          <img id="print" alt="Full resolution print" hidden>
           <img id="orig" alt="Original photo">
+        </div>
+        <div class="view-tools">
+          <button id="compare" class="btn" disabled>Hold to compare</button>
+          <button id="zoom" class="btn" disabled aria-pressed="false">100%</button>
         </div>
         <div id="busy" class="busy" hidden>
           <div class="spinner" aria-hidden="true"></div>
@@ -54,30 +62,42 @@
     </section>
 
     <aside class="panel" aria-label="Settings">
-      <div class="panel-row">
-        <button class="btn" data-pick="file">New photo</button>
-        <button class="btn" data-pick="camera">Camera</button>
-        <button class="btn ghost" data-sample>Sample</button>
-      </div>
+      <div class="settings-scroll">
+        <div class="panel-row pickers">
+          <button class="btn" data-pick="file">New photo</button>
+          <button class="btn" data-pick="camera">Camera</button>
+          <button class="btn ghost" data-sample>Sample</button>
+        </div>
 
-      <form id="controls" class="controls" onsubmit="return false"></form>
-      <details class="advanced">
-        <summary>Advanced</summary>
-        <div id="advanced-controls" class="controls"></div>
-      </details>
-
-      <div class="panel-row">
-        <button id="compare" class="btn" disabled title="Hold to see the original photo">Compare</button>
-        <button id="zoom" class="btn" disabled aria-pressed="false">100%</button>
-        <button id="reset" class="btn ghost" type="button">Reset</button>
+        <div class="styles">
+          <div class="section-head">Print style
+            <button id="reset" type="button" title="Restore all default settings">Reset all</button>
+          </div>
+          <div id="styles" class="segments" role="group" aria-label="Print style"></div>
+        </div>
+        <form id="controls" class="controls" onsubmit="return false"></form>
+        <details class="advanced">
+          <summary>Advanced</summary>
+          <div id="advanced-controls" class="controls"></div>
+          <p class="fine">Double-click a slider to reset it. <a href="https://github.com/hamorjoshua/WARD">Source on GitHub</a></p>
+        </details>
       </div>
-      <div class="panel-row export">
-        <button id="download" class="btn primary" disabled>Download PNG</button>
-        <button id="share" class="btn" disabled>Share</button>
-      </div>
+      <div class="output-panel">
+        <div class="print-size">
+          <div class="section-head">PNG size <span id="dimensions"></span></div>
+          <div class="segments" role="group" aria-label="PNG size">
+            <button type="button" data-scale="1" disabled>1× Standard</button>
+            <button type="button" data-scale="2" disabled>2× Print</button>
+          </div>
+          <p class="help">2× redraws the lines at twice the resolution.</p>
+        </div>
+        <div class="panel-row export">
+          <button id="download" class="btn primary" disabled>Download PNG</button>
+          <button id="share" class="btn" disabled>Share</button>
+        </div>
 
-      <p id="status" class="status" role="status" aria-live="polite"></p>
-      <p class="fine">Double-click a slider to reset it. <a href="https://github.com/hamorjoshua/WARD">Source on GitHub</a></p>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+      </div>
     </aside>
   </main>
 

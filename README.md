@@ -19,22 +19,35 @@ pip install -r requirements.txt
 python woodcut_scratchboard.py portrait.jpg woodcut.png
 ```
 
-A 1600 px render takes about 2 seconds on a laptop CPU.
+For a sharper print with the same line pattern, keep the working size fixed
+and choose **2× Print** in the app, or use
+
+```bash
+python woodcut_scratchboard.py portrait.jpg print.png --print-scale 2
+```
+
+Keep `engraving_core.py` beside `woodcut_scratchboard.py`. Both files are bundled
+into the offline app.
 
 ## Options
 
 | Flag | Default | What it does |
 | :--- | :--- | :--- |
-| `--work-dim` | `1600` | Longest edge of the working canvas (and output) in px |
+| `--work-dim` | `1600` | Longest edge before print scaling, in px |
 | `--line-period` | `11.0` | Gouge spacing in px. Higher means bolder, lower means finer |
 | `--warp-strength` | `26.0` | How strongly the gouges bend over the facial relief (px) |
 | `--wobble` | `2.4` | Hand-pushed gouge irregularity (px) |
 | `--black-clip` | `0.14` | Tone that becomes solid black |
-| `--white-clip` | `0.78` | Tone that becomes paper white. Narrow the gap for starker chiaroscuro |
+| `--white-clip` | `0.78` | White point with a soft transition to preserve light fabric |
 | `--contrast-gamma` | `1.15` | Gamma applied after clipping |
 | `--primary-angle` | `-10` | Angle of the main gouge screen (degrees) |
 | `--speckle-density` | `0.0022` | Paper-tooth pinholes through the black ink |
 | `--border-frac` | `0.032` | White frame width as a fraction of the short edge |
+| `--texture` | `1.0` | Strength of short tapered cuts in dark fabric and hair (0–2) |
+| `--detail` | `1.0` | Contrast of fine features, glints and creases (0–2) |
+| `--no-auto-exposure` | off | Leave the input exposure alone before local tone mapping |
+| `--full-image` | off | Process the whole photo without masking the backdrop |
+| `--print-scale` | `1` | Render lines at 1× or 2× the working dimensions |
 | `--seed` | `11` | Seed for wobble, dashes, speckles and frame |
 | `-q` | off | Quiet: no progress output |
 
@@ -69,60 +82,51 @@ grey backdrop is masked out while the face, shirt and dark suit (which runs
 off the frame edges) stay in the figure, and it checks the ink coverage of
 the render.
 
+## Choosing a print
+
+**Classic** keeps a broad black block. **Fine cut** opens the shadows and
+spaces the lines more closely. **Bold cut** uses wider gouges and fewer
+short strokes. Turn down *Short cuts* if dark fabric is too busy. Set both
+*Frame width* and *Paper speckle* to zero for a clean, frameless print.
+
+**Isolate subject** uses GrabCut for opaque photographs. It can pick up
+parts of a complex background. Turn it off to keep the scene or supply a
+transparent PNG to use its alpha channel as an exact mask. In Python use
+`load_photo` for cutouts. The older `load_bgr` helper flattens them on white.
+
+**Working size** controls how many lines fit in the portrait. **2× Print**
+keeps that composition, sampling the line geometry at twice the resolution
+on both axes. The default 1600 px design produces a 3200 px print. The web
+app supports up to 4800 px on the long edge. Large exports need more memory.
+The extra pixels sharpen the strokes without inventing photographic detail.
+
 ## How it works
 
-1. **Chiaroscuro tone:** GrabCut isolates the subject. Bilateral smoothing
-   and a broad illumination lift follow, then a hard `[black_clip, white_clip]`
-   clip and a gamma push most of the frame to pure black or pure white.
-2. **White gouge hatching:** a relief-warped triangle-wave screen is cut
-   *white* where `tone > wave`. A +48° cross-gouge screen is gated to the
-   lower midtones only.
-3. **Ridges and texture:** a positive DoG carves white highlights along hair
-   locks, collars and buttons. A dashed +68° gouge suggests weave and hair
-   flow in mid-dark regions.
-4. **Anchoring and print snap:** negative DoG valleys lock pupils, brows,
-   nostrils and the mouth in black, while catchlights are rescued. The
-   figure is composited onto a solid black block and snapped to crisp ink
-   edges. Last come pinhole speckle and a wobbled white frame
-   (`add_print_border_and_speckles`).
+The shared engine estimates exposure and illumination from the selected
+subject. It limits contrast recovery on nearly flat inputs. The relief,
+curvature and seeded wobble shape the screens. Thin lines and gaps use
+subpixel coverage at the final output resolution.
 
-For the full write-up, see
-[`docs/ENGRAVING_ALGORITHMS.md`](docs/ENGRAVING_ALGORITHMS.md).
+WARD splits the white cuts between the main and cross screens to keep
+brightness even through the transition. Short marks taper away at the edges
+of features. Light ridges and dark valleys pick out hairs, pupils and
+creases. A narrow light bevel separates dark shoulders from the block.
 
-### Implementation notes (where the code refines the design doc)
-
-- **GrabCut seeding:** the box is the documented `(0.05w, 0.03h, 0.90w, 0.96h)`,
-  but it is passed as a mask. The top strip and the side strips beside the
-  head (top 55 %) are hard background, so the backdrop colour model only
-  learns the backdrop. Below shoulder height, an edge pixel is seeded as
-  probable background only if its Lab colour is close to that backdrop;
-  everything else starts as probable foreground. A dark suit cropped by the
-  frame (as in the Obama reference) therefore stays in the figure, while a
-  backdrop that brightens toward the bottom is
-  still masked out. Interior holes are filled, and specks smaller than 2 %
-  of the frame are dropped. If GrabCut fails, a centred ellipse is used.
-- **Determinism:** OpenCV's global RNG, which GrabCut's k-means uses, is
-  seeded before every call. Repeated renders in one process are therefore
-  byte-identical.
-- **Silhouette:** `fg_bin = fg > 0.45` is feathered by 1 px before the print
-  snap, so the figure's outline stays anti-aliased.
-- **Speckle:** most pinhole seeds stay sub-pixel paper tooth, and roughly
-  15 % open into visible pinholes. This keeps the documented 0.0022 density
-  from reading as noise.
+See [the algorithm guide](docs/ENGRAVING_ALGORITHMS.md) for the math and
+background.
 
 ## Web app (installable PWA)
 
 `web/` holds an installable, offline-capable web app for WARD. It runs **this
 repository's own `woodcut_scratchboard.py`** in the browser via
 [Pyodide](https://pyodide.org) (CPython, NumPy and OpenCV compiled to
-WebAssembly), inside a Web Worker. The web and CLI renders are the same
-algorithm on the same decoder: on the reference portrait they differ by at
-most one grey level.
+WebAssembly), inside a Web Worker. The CLI and browser use the same
+renderer. OpenCV versions can differ slightly in decoding and segmentation.
 
-- Add a photo by choosing, taking, dropping or pasting it, or share it from
-  the OS share sheet once installed. Live sliders re-render in about 3 s at
-  1600 px, and settings persist between visits.
-- Use Hold to compare, a 100 % zoom, and PNG download or share.
+- Choose, take, drop, paste or share a photo. The worker reuses the prepared
+  photo as you tune the print. Settings persist between visits.
+- Hold to compare, inspect at 100%, then download or share the same lossless
+  grayscale PNG used for the preview.
 - Photos never leave the device. After the first visit (a one-time download
   of about 28 MB), the app works fully offline.
 - Slider defaults are read from the Python dataclass, so the web app and
@@ -142,21 +146,28 @@ Settings → Pages → Source: **GitHub Actions**. The app is then served at
 
 | File | Role |
 | :--- | :--- |
-| `web/config.js` | App name, Python entry points and slider ranges (the only WARD-specific file besides `index.html`/manifest/icons) |
+| `web/config.js` | App name, Python entry points and slider ranges (includes preset values) |
 | `web/app.js` | UI: input, controls, preview, export, install and update prompts |
+| `web/preview.js` | Reduces interference patterns when fine lines approach the display resolution |
 | `web/worker.js` | Loads Pyodide and bridges to the Python pipeline |
 | `web/sw.js` | Service worker: offline caches, update hand-off, share target |
 | `web/build.py` | Assembles `_site/` and bundles Pyodide (wheels verified against its lock file) |
 | `web/make_icons.py` | Regenerates the icons by running the pipeline on a lit sphere |
 
-`app.js`, `worker.js`, `sw.js`, `build.py`, `make_icons.py` and `styles.css`
-are identical in MELLAN and WARD; keep them in sync.
+Keep `engraving_core.py`, `tests/browser.py` and the shared web files
+(`app.js`, `preview.js`, `worker.js`, `sw.js`, `build.py`, `make_icons.py` and `styles.css`)
+in sync between MELLAN and WARD.
 
 ## Tests
 
 ```bash
 python -m unittest discover -s tests
 ```
+
+After building, run the optional browser check with Python Playwright and
+Chromium installed (`python tests/browser.py`). It checks both print scales,
+switching photos mid-render, maximum size, and offline reload on a narrow
+viewport. It starts a temporary loopback server.
 
 ## Getting the best results
 
