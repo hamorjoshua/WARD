@@ -29,12 +29,19 @@ export function maskControls(container, defaults, state, render, status) {
     const input = group.querySelector("input");
     const controls = group.querySelector("div");
     group.disabled = !state.loaded;
+    // FileList is live and clears with the picker. Keep the immutable File
+    // in history and rebuild the list on undo or a failed replacement.
+    function restoreFile() {
+      const files = new DataTransfer();
+      if (state.maskFiles[name]) files.items.add(state.maskFiles[name].file);
+      input.files = files.files;
+    }
     const active = state.maskFiles[name];
-    if (active) input.files = active.files;
+    if (active) restoreFile();
     controls.hidden = !active;
     function replace(mask) {
       if (mask) {
-        state.maskFiles[name] = { ...mask, files: input.files };
+        state.maskFiles[name] = { ...mask, file: input.files[0] };
         state.regions[name] = { angle, spacing };
       } else {
         delete state.maskFiles[name];
@@ -56,8 +63,7 @@ export function maskControls(container, defaults, state, render, status) {
         if (group.isConnected) replace(mask);
       } catch {
         if (group.isConnected) {
-          if (state.maskFiles[name]) input.files = state.maskFiles[name].files;
-          else input.value = "";
+          restoreFile();
           status("Could not read this mask. Try a grayscale PNG.", true);
         }
       } finally { group.disabled = false; }
