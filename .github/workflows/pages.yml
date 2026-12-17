@@ -1,19 +1,19 @@
-name: Deploy web app
+name: Test and build web app
 
 # Builds the installable web app (web/ + Pyodide) and publishes it to GitHub
 # Pages. One-time setup: Settings → Pages → Source: "GitHub Actions".
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.event.pull_request.number || 'deploy' }}
   cancel-in-progress: true
 
 jobs:
@@ -30,17 +30,29 @@ jobs:
         run: python -m unittest discover -s tests
       - name: Build web app
         run: python web/build.py
-      - uses: actions/configure-pages@v5
+      - name: Test the built studio in Chromium
+        run: |
+          python -m pip install playwright
+          if ! command -v chromium && ! command -v google-chrome; then
+            python -m playwright install --with-deps chromium
+          fi
+          python tests/browser.py
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: _site
 
   deploy:
+    if: github.event_name != 'pull_request'
+    permissions:
+      pages: write
+      id-token: write
     needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4

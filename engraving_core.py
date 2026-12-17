@@ -1,10 +1,27 @@
 """Shared, deterministic photo preparation and print geometry for WARD and MELLAN."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from math import isfinite
+from numbers import Integral
 
 import cv2
 import numpy as np
+
+
+def validate_controls(params):
+    """Check common numeric controls before allocating a working canvas."""
+    for field in fields(params):
+        if isinstance(field.default, float) and not isfinite(getattr(params, field.name)):
+            raise ValueError(f"{field.name} must be finite")
+    if not isinstance(params.work_dim, Integral) or params.work_dim <= 0:
+        raise ValueError("work_dim must be a positive integer")
+    if not isinstance(params.print_scale, Integral) or params.print_scale not in (1, 2):
+        raise ValueError("print_scale must be 1 or 2")
+    if params.line_period <= 0:
+        raise ValueError("line_period must be positive")
+    if not isinstance(params.seed, Integral) or params.seed < 0:
+        raise ValueError("seed must be a nonnegative integer")
 
 
 def gblur(img: np.ndarray, sigma: float) -> np.ndarray:
@@ -24,12 +41,12 @@ def smoothstep(e0, e1, x):
     return t * t * (3.0 - 2.0 * t)
 
 
-def resize_to_work_dim(img: np.ndarray, work_dim: int) -> np.ndarray:
+def resize_to_work_dim(img: np.ndarray, work_dim: int, *, upscale=cv2.INTER_CUBIC) -> np.ndarray:
     h, w = img.shape[:2]
     scale = work_dim / float(max(h, w))
     if abs(scale - 1.0) < 1e-6:
         return img.copy()
-    interp = cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA
+    interp = upscale if scale > 1.0 else cv2.INTER_AREA
     return cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))),
                       interpolation=interp)
 
@@ -37,6 +54,10 @@ def resize_to_work_dim(img: np.ndarray, work_dim: int) -> np.ndarray:
 def as_u8(img):
     if img.dtype == np.uint16:
         return cv2.convertScaleAbs(img, alpha=1.0 / 257)
+    # Normalized floating-point photos already have an absolute black and
+    # white point. Min/max stretching would turn a uniform white image black.
+    if np.issubdtype(img.dtype, np.floating) and img.min() >= 0 and img.max() <= 1:
+        return np.rint(img * 255).astype(np.uint8)
     if img.dtype != np.uint8:
         return cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
     return img
@@ -48,26 +69,37 @@ def to_bgr(img: np.ndarray) -> np.ndarray:
     Transparent pixels are composited over white paper.
     """
     img = as_u8(img)
-    if img.ndim == 2:
+    if img.ndim == 2 or img.shape[2] == 1:
         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     elif img.shape[2] == 4:
         alpha = img[:, :, 3:4].astype(np.float32) / 255.0
-        img = (img[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
+        img = np.rint(img[:, :, :3] * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
     return np.ascontiguousarray(img)
+
+
+def decode_photo(read, signature):
+    """Use the same depth, alpha and orientation rules for file and byte decoders."""
+    color = cv2.IMREAD_COLOR | cv2.IMREAD_ANYDEPTH
+    # JPEG has no alpha. Apply EXIF orientation on its first and only read.
+    jpeg = signature == b"\xff\xd8"
+    img = read(color if jpeg else cv2.IMREAD_UNCHANGED)
+    if img is not None and not jpeg and (img.ndim == 2 or img.shape[2] == 3):
+        # IMREAD_UNCHANGED ignores EXIF orientation in opaque non-JPEG files.
+        del img  # Avoid holding two full-size decoded photos at once.
+        img = read(color)
+        if img is None:
+            img = read(cv2.IMREAD_UNCHANGED)
+    return as_u8(img) if img is not None else None
 
 
 def load_photo(path: str) -> np.ndarray:
     """Retain transparent cutouts and honour EXIF rotation on opaque photos."""
-    img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    with open(path, "rb") as source:
+        signature = source.read(2)
+    img = decode_photo(lambda mode: cv2.imread(path, mode), signature)
     if img is None:
         raise FileNotFoundError(f"Could not read image: {path}")
-    if img.ndim == 2 or img.shape[2] == 3:
-        # IMREAD_UNCHANGED ignores EXIF orientation; re-read so phone photos
-        # come out upright (alpha images keep the unchanged read).
-        upright = cv2.imread(path, cv2.IMREAD_COLOR)
-        if upright is not None:
-            img = upright
-    return as_u8(img)
+    return img
 
 
 def load_bgr(path: str) -> np.ndarray:
@@ -233,11 +265,13 @@ def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
         # holes. Premultiply first so hidden RGB cannot bleed into the artwork.
         alpha = img_bgr[:, :, 3].astype(np.float32) / 255
         premul = cv2.cvtColor(img_bgr, cv2.COLOR_BGRA2GRAY) * alpha
-        fg = np.clip(resize_to_work_dim(alpha, work_dim), 0, 1)
-        lum = resize_to_work_dim(premul, work_dim)
+        # Cubic ringing can push opacity past 1. Clipping only the matte
+        # leaves a false bright or dark rim in its premultiplied luminance.
+        fg = resize_to_work_dim(alpha, work_dim, upscale=cv2.INTER_LINEAR)
+        lum = resize_to_work_dim(premul, work_dim, upscale=cv2.INTER_LINEAR)
         # Extend the nearest tones a few pixels under the matte for the filters.
         edge = gblur(lum, 4) / np.maximum(gblur(fg, 4), 1e-4)
-        gray = np.clip(lum + (1 - fg) * edge, 0, 255).astype(np.uint8)
+        gray = np.rint(np.clip(lum + (1 - fg) * edge, 0, 255)).astype(np.uint8)
     else:
         img = resize_to_work_dim(to_bgr(img_bgr), work_dim)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)

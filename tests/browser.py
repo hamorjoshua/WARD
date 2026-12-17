@@ -101,6 +101,12 @@ def exercise(page):
     regional = download()[1]
     assert cv2.absdiff(regional[:800], normal[:800]).mean() > 10
     np.testing.assert_array_equal(regional[800:], normal[800:])
+    # A failed replacement must preserve both the current mask and its print.
+    page.set_input_files("#mask-hair", {"name": "broken.png", "mimeType": "image/png",
+                                        "buffer": b"unreadable"})
+    page.wait_for_selector("#status.error")
+    assert page.locator("#mask-hair").evaluate("input => input.files[0].name") == "mask.png"
+    np.testing.assert_array_equal(download()[1], regional)
     page.get_by_text("Clear hair mask").click()
     wait()
     np.testing.assert_array_equal(download()[1], normal)
@@ -181,12 +187,52 @@ def exercise(page):
     }""")
     assert error < 5, error
 
+    # A format decoded by the browser must use the photo's actual dimensions.
+    source = {"name": "landscape.svg", "mimeType": "image/svg+xml",
+              "buffer": b'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">'
+                        b'<rect width="200" height="100" fill="#888"/></svg>'}
+    page.set_input_files("#file", source)
+    wait()
+    name, landscape = download()
+    assert name.startswith("landscape-") and landscape.shape[:2] == (800, 1600)
+    # A canvas readback failure after a successful decode must leave the picker usable.
+    page.evaluate("""() => {
+        const original = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+            if (this.canvas.width === 200 && this.canvas.height === 100) {
+                CanvasRenderingContext2D.prototype.getImageData = original;
+                throw new Error("Canvas readback failed");
+            }
+            return original.apply(this, args);
+        };
+    }""")
+    page.set_input_files("#file", source)
+    page.wait_for_selector("#status.error")
+    assert page.locator("#empty").is_visible() and page.locator("#busy").is_hidden()
+
+    # Separate incoming shares must keep their names and pixels until consumed.
+    shares = []
+    for path in ("sample.jpg", "icons/icon-512.png"):
+        with page.expect_response(lambda r: r.url.endswith("/share-target") and r.status == 303) as redirect:
+            page.evaluate("""async path => {
+                const form = new FormData();
+                form.append("image", await (await fetch(path)).blob(), path.split("/").pop());
+                await fetch("share-target", {method: "POST", body: form});
+            }""", path)
+        shares.append(redirect.value.headers["location"])
+    assert shares[0] != shares[1]
+    for url, expected, width in zip(shares, ("sample-", "icon-512-"), (1084, 1600)):
+        page.goto(url)
+        wait()
+        name, print_image = download()
+        assert name.startswith(expected) and print_image.shape[:2] == (1600, width)
+
 
 if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(ROOT / "_site"))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(executable_path=which("chromium"))
+        browser = pw.chromium.launch(executable_path=which("chromium") or which("google-chrome"))
         try:
             tab = browser.new_page()
             tab.goto(f"http://127.0.0.1:{server.server_port}/")

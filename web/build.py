@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -43,12 +44,16 @@ def fetch(name: str, sha256: str | None = None) -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
     print(f"  downloading {name}")
     req = urllib.request.Request(PYODIDE_CDN + name, headers={"User-Agent": "engraving-web-build"})
-    with urllib.request.urlopen(req, timeout=120) as res, open(dest.with_suffix(".part"), "wb") as f:
-        shutil.copyfileobj(res, f)
-    dest.with_suffix(".part").replace(dest)
-    if sha256 is not None and _sha256(dest) != sha256:
-        dest.unlink()
-        sys.exit(f"sha256 mismatch for {name}")
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        partial = Path(tmp) / name
+        with urllib.request.urlopen(req, timeout=120) as response, partial.open("wb") as output:
+            shutil.copyfileobj(response, output)
+            length = response.headers.get("Content-Length")
+            if length is not None and output.tell() != int(length):
+                raise OSError(f"Incomplete download of {name}")
+        if sha256 is not None and _sha256(partial) != sha256:
+            sys.exit(f"sha256 mismatch for {name}")
+        partial.replace(dest)
     return dest
 
 
@@ -63,39 +68,35 @@ def config_value(key: str) -> str:
     return m.group(1)
 
 
-def main() -> None:
+def assemble(site: Path) -> None:
     app_id, py_file = config_value("id"), config_value("pyFile")
     if app_id == "mellan":
         subprocess.run([sys.executable, str(ROOT / "sync_shared.py"), "--check"], check=True)
-    if SITE.exists():
-        shutil.rmtree(SITE)
-    SITE.mkdir()
-
     print("copying app shell")
     for item in WEB.iterdir():
         if item.name in NOT_SHIPPED:
             continue
         if item.is_dir():
-            shutil.copytree(item, SITE / item.name)
+            shutil.copytree(item, site / item.name)
         else:
-            shutil.copy2(item, SITE / item.name)
+            shutil.copy2(item, site / item.name)
     manifest = json.loads((WEB / "manifest.webmanifest").read_text())
     labels = {key: config_value(key) for key in
               ("id", "name", "tagline", "headline", "outputSuffix", "busyText")}
     labels.update(title=manifest["name"], theme=manifest["theme_color"],
                   description=manifest["description"])
     template = (WEB / "index.html").read_text()
-    (SITE / "index.html").write_text(template.format(**{k: html.escape(v) for k, v in labels.items()}))
+    (site / "index.html").write_text(template.format(**{k: html.escape(v) for k, v in labels.items()}))
 
     for module in ("engraving_core.py", "engraving_form.py", "engraving_svg.py", py_file):
-        shutil.copy2(ROOT / module, SITE / module)
-    shutil.copytree(ROOT / "models", SITE / "models")
+        shutil.copy2(ROOT / module, site / module)
+    shutil.copytree(ROOT / "models", site / "models")
     example = next((ROOT / "examples").glob("obama_*.png"))
-    shutil.copy2(example, SITE / "proof.png")
-    shutil.copy2(ROOT / "examples" / "obama.jpg", SITE / "sample.jpg")
+    shutil.copy2(example, site / "proof.png")
+    shutil.copy2(ROOT / "examples" / "obama.jpg", site / "sample.jpg")
 
     print(f"bundling Pyodide {PYODIDE_VERSION}")
-    engine_dir = SITE / "pyodide"
+    engine_dir = site / "pyodide"
     engine_dir.mkdir()
     for name in PYODIDE_CORE:
         shutil.copy2(fetch(name), engine_dir / name)
@@ -110,24 +111,42 @@ def main() -> None:
         info = lock[pkg]
         shutil.copy2(fetch(info["file_name"], info["sha256"]), engine_dir / info["file_name"])
 
-    shell = sorted(p.relative_to(SITE).as_posix() for p in SITE.rglob("*")
+    shell = sorted(p.relative_to(site).as_posix() for p in site.rglob("*")
                    if p.is_file() and not p.is_relative_to(engine_dir))
-    engine = sorted(p.relative_to(SITE).as_posix() for p in engine_dir.iterdir())
+    engine = sorted(p.relative_to(site).as_posix() for p in engine_dir.iterdir())
     digest = hashlib.sha256()
     for rel in shell:
         digest.update(rel.encode())
-        digest.update((SITE / rel).read_bytes())
+        digest.update((site / rel).read_bytes())
     sw = (WEB / "sw.js").read_text()
     sw = (sw.replace("__APP_ID__", app_id)
             .replace("__BUILD__", digest.hexdigest()[:12])
             .replace("__ENGINE_VERSION__", PYODIDE_VERSION)
             .replace("__SHELL__", json.dumps(["./"] + shell))
             .replace("__ENGINE__", json.dumps(engine)))
-    (SITE / "sw.js").write_text(sw)
-    (SITE / ".nojekyll").write_text("")
+    (site / "sw.js").write_text(sw)
+    (site / ".nojekyll").write_text("")
 
-    size = sum(p.stat().st_size for p in SITE.rglob("*") if p.is_file())
-    print(f"built {SITE.relative_to(ROOT)}/ ({size / 1e6:.1f} MB, {len(shell)} shell + {len(engine)} engine files)")
+    size = sum(p.stat().st_size for p in site.rglob("*") if p.is_file())
+    print(f"assembled {size / 1e6:.1f} MB ({len(shell)} shell + {len(engine)} engine files)")
+
+
+def main() -> None:
+    # Keep the last working site available if a dependency download or build
+    # step fails. Stage on the same filesystem for directory renames.
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        staged, previous = Path(tmp) / "site", Path(tmp) / "previous"
+        staged.mkdir()
+        assemble(staged)
+        if SITE.exists():
+            SITE.rename(previous)
+        try:
+            staged.rename(SITE)
+        except OSError:
+            if previous.exists():
+                previous.rename(SITE)
+            raise
+    print(f"built {SITE.relative_to(ROOT)}/")
 
 
 if __name__ == "__main__":

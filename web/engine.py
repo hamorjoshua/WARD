@@ -5,7 +5,7 @@ import importlib
 import cv2
 import numpy as np
 
-from engraving_core import Photo, Region, REGIONS
+from engraving_core import Photo, Region, REGIONS, decode_photo, validate_controls
 
 _mod = importlib.import_module(MODULE)
 _Params = getattr(_mod, PARAMS)
@@ -28,14 +28,9 @@ def load_bytes(buf):
     """Decode as in load_photo, falling back to the browser for unsupported formats."""
     data = np.frombuffer(buf.to_py(), dtype=np.uint8)
     try:
-        img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+        img = decode_photo(lambda mode: cv2.imdecode(data, mode), data[:2].tobytes())
         if img is None:
             return False
-        if img.ndim == 2 or img.shape[2] == 3:
-            del img
-            img = cv2.imdecode(data, cv2.IMREAD_COLOR)   # applies EXIF orientation
-            if img is None:
-                return False
     except cv2.error:
         return False
     set_source(img)
@@ -72,6 +67,7 @@ def render(params, selections, draft):
     _result = _settings = None
     p = _Params(**{k: type(_fields[k].default)(v) for k, v in params.to_py().items()
                    if k in _fields})
+    validate_controls(p)
     regions = {k: Region(_masks[k], **v) for k, v in selections.to_py().items()}
     guided = p.guided and getattr(p, "carved", True) and getattr(p, "technique", "") != "classic"
     key = (p.work_dim, p.isolate, p.auto_exposure, guided)

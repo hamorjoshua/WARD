@@ -165,3 +165,38 @@ class GuidanceTest(unittest.TestCase):
             self.assertLess(proof[:, 0].mean(), 50)
             self.assertGreater(proof[:, -1, 2].mean(), proof[:, -1, 0].mean())
             np.testing.assert_array_equal(proof, impression(ramp, 87, 1, wood))
+
+
+class WebBuildTest(unittest.TestCase):
+    def test_interrupted_download_can_be_retried(self):
+        import io
+        import tempfile
+        from unittest.mock import patch
+        from web import build
+
+        def response(data):
+            stream = io.BytesIO(data)
+            stream.headers = {"Content-Length": "5"}
+            return stream
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, "CACHE", Path(tmp)):
+            with patch.object(build.urllib.request, "urlopen",
+                              side_effect=[response(b"sho"), response(b"whole")]):
+                with self.assertRaisesRegex(OSError, "Incomplete download"):
+                    build.fetch("runtime")
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+                self.assertEqual(build.fetch("runtime").read_bytes(), b"whole")
+
+    def test_failed_rebuild_preserves_previous_site(self):
+        import tempfile
+        from unittest.mock import patch
+        from web import build
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, "SITE", Path(tmp) / "site"):
+            build.SITE.mkdir()
+            index = build.SITE / "index.html"
+            index.write_text("working release")
+            with patch.object(build, "fetch", side_effect=OSError("CDN unavailable")):
+                with self.assertRaisesRegex(OSError, "CDN unavailable"):
+                    build.main()
+            self.assertEqual(index.read_text(), "working release")
