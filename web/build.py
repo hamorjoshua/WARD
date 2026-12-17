@@ -87,8 +87,9 @@ def main() -> None:
     template = (WEB / "index.html").read_text()
     (SITE / "index.html").write_text(template.format(**{k: html.escape(v) for k, v in labels.items()}))
 
-    for module in ("engraving_core.py", "engraving_svg.py", py_file):
+    for module in ("engraving_core.py", "engraving_form.py", "engraving_svg.py", py_file):
         shutil.copy2(ROOT / module, SITE / module)
+    shutil.copytree(ROOT / "models", SITE / "models")
     example = next((ROOT / "examples").glob("obama_*.png"))
     shutil.copy2(example, SITE / "proof.png")
     shutil.copy2(ROOT / "examples" / "obama.jpg", SITE / "sample.jpg")

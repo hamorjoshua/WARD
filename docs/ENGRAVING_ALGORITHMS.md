@@ -1,19 +1,19 @@
-# Non-AI Portrait Engraving Architecture & Developer Guide
-
-This document explains the mathematical pipelines, implementation details, parameter trade-offs, and concrete extension paths for both deterministic portrait engraving scripts:
+# Portrait engraving algorithms
 
 - **`copperplate_engraving.py` ([MELLAN](https://github.com/hamorjoshua/MELLAN))** — Continuous relief-warped intaglio / banknote engraving (black ink lines on white paper, oval vignette, diagonal background ruling), named after 17th-century master engraver Claude Mellan.
 - **`woodcut_scratchboard.py` ([WARD](https://github.com/hamorjoshua/WARD))** — High-contrast white-line woodcut / scratchboard relief print (white gouge marks carved into solid black ink, speckled block background, hand-cut rectangular frame), named after American wood engraver Lynd Ward.
 
-Both tools are 100% deterministic and rely solely on `numpy` and `opencv-python`.
+Geometry and texture are procedural and seeded. The optional YuNet landmark
+detector runs locally through OpenCV DNN. OpenCV versions can vary slightly
+in segmentation, landmark positions and numerical rounding.
 
 ---
 
 ## 1. Preparing a photograph
 
 Both repositories ship the same `engraving_core.py`. The web worker caches
-one prepared photo, discarding it when the source, working size, isolation
-or exposure setting changes. The renderer never modifies the cached arrays.
+one prepared photo, discarding it when the source, working size, isolation,
+exposure or face guidance setting changes. The renderer never modifies the cached arrays.
 
 - The default working size is 1600 px along the longer edge. An existing
   alpha channel with transparency supplies the matte, including holes and
@@ -39,6 +39,34 @@ or exposure setting changes. The renderer never modifies the cached arrays.
   reflectance ratio. *Feature detail* adjusts local contrast and the
   light and dark accents from two scales of fine detail.
 
+### Form, light and material
+
+`engraving_form.py` analyzes a proxy up to 384 pixels across. By default
+the bundled [YuNet weights](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+supply two eye positions, the nose and both mouth corners for the largest
+confident face. The network uses a letterboxed grayscale input, 320 px
+square. It estimates positions only. The result stays in memory until
+the source changes. The detector can also reseed GrabCut for a missing
+crown or an attached piece of a busy background. A supplied alpha cutout
+always takes precedence. Use `--no-guidance` to bypass both detector calls.
+
+Eye spacing defines the scale and tilt of the coordinate system. A smooth
+surface approximates the brow, sockets, cheeks, bridge, lips and chin.
+Soft weights distinguish eyes, high-detail features, probable hair and
+fabric. These are geometric estimates. Unusual poses, hats, long hair
+and side profiles can confuse them. Iris accents require a dark core in
+the photograph. Bright reflections are protected. Without confident
+landmarks, the shape prior and eye accents are zero.
+
+A local structure tensor measures directional detail independently of
+the illumination field. Project its direction onto the screen tangent
+and solve for a smooth change in phase. A discrete cosine transform
+solves the regularized least-squares gradient problem on the proxy.
+A bounded cache keeps four angular solutions for slider edits. Both
+engines combine these fields with their own facial curvature and a
+reduced luminance warp. The depth is an approximation, so a cast
+shadow can still affect the line geometry.
+
 ## 2. Continuous screens and ink coverage
 
 Both renderers use continuous phase-modulated screens inspired by
@@ -56,12 +84,29 @@ a very fine cut visible and lets a zero-width layer disappear completely.
 
 ### MELLAN
 
-The default −7° primary lines cover most of the tone. A +54° screen
+Classic uses −7° primary lines. A +54° screen
 appears above darkness 0.56 and a −62° screen above 0.76. For target
 ink fraction `D` and secondary and tertiary widths `b` and `c`, the
 primary width is `1 - (1 - D) / ((1 - b) × (1 - c))`, limited to 0–0.76.
 The product of the three open-paper fractions estimates how much light
 remains after crossing. This avoids a step in darkness at either threshold.
+
+Mellan carries most of the ink in a swelling primary line. A short
+average along its tangent damps camera noise while protecting strong
+edges. Oscillations indexed by line and travel distance vary the pressure.
+Recompute the primary width after reserving ink for secondary cuts,
+allowing up to 95% coverage. Stagger secondary endpoints in light
+shadows. Stronger crossings over probable hair and clothing distinguish
+the materials. Banknote intersects two half-period-shifted rulings to
+place lozenges in the open cells. Etching reduces the third screen.
+
+Spiral samples the tone along a single Archimedean curve. Radius grows
+by one pitch per revolution. The two edges are offset by at most 46.5%
+of a pitch, preserving a white gap between turns. An affine stretch fits
+the oval. The SVG joins the two edges into one closed outline. The PNG
+evaluates the same table of widths by angle and turn and integrates
+coverage across the local edge. Mask rotations would break continuity
+and are unavailable for this technique.
 
 Dark creases and point highlights accent facial features. A dark contour
 and paper gap separate the figure from the −34° background ruling. Its
@@ -74,7 +119,7 @@ An empty or full matte keeps the oval centred.
 ### WARD
 
 After a soft highlight transition, black and white points and gamma shape
-the light to be cut from the block. The +48° cross-gouge takes a fraction
+the light to be cut from the block. In Classic, the +48° cross-gouge takes a fraction
 `b` of the lower midtones. The −10° primary cut has width
 `(tone - b) / (1 - b)`, compensating for overlap. Short tapered +68° cuts
 depend on light in hair and clothing, local edge strength and a seeded
@@ -84,6 +129,14 @@ The optional pinholes and hand-cut frame use the same design coordinates
 at both output sizes. Multiplying paper tooth by
 `1 - foreground × valley` protects dark lashes, pupils and creases while
 leaving the background grain intact.
+
+In Carved mode, an edge-aware average groups flat tones before a
+smooth contrast curve reserves areas of solid ink and paper. The main
+22° strokes turn into a second family in darker planes. Each lane has
+its own travel distance, entry, pressure and release. Taper the remaining
+slivers of ink too as the highlights widen. Hair and cloth use a greater
+share of short strokes. A low-frequency field clusters small broken
+fibres in the ink. The frame, grain and pressure vary in design space.
 
 ## 3. Print resolution
 
@@ -100,6 +153,11 @@ a lossless PNG only on download or share. At 100% zoom, very large
 prints span two canvases to stay within mobile canvas size limits.
 
 ---
+
+The optional raster paper proof tints the ink and sheet, then adds
+correlated fibres and broad variations in transfer. WARD spreads the
+ink slightly at the edges. MELLAN adds a plate tint and impression.
+The effect runs in strips and leaves the SVG master untouched.
 
 ## 4. Parameter Tuning Reference
 
@@ -142,7 +200,7 @@ keeps selections for the current photo only. In Python, pass
 
 ### Vector print
 
-The SVG exporter reconstructs both edges of each varying-width stripe
+Except in Spiral mode, the SVG exporter reconstructs both edges of each varying-width stripe
 from the signed offset `(width - triangle_wave) × period / 2`. It combines
 the layers in floating point, including the frame, key lines and carved
 details. Marching squares traces the half-ink boundary on a 2× design

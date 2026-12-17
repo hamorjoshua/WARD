@@ -7,8 +7,16 @@ out of solid black ink, and dark hair and clothing get carved white rim
 highlights. Behind the figure sits a speckled black block inside a hand-cut
 white frame. It is named after the American wood engraver Lynd Ward.
 
-It does not use AI or neural networks. Its output is fully deterministic,
-and it depends only on `numpy` and `opencv-python`. The sister project
+The strokes are generated procedurally. By default, a bundled 233 kB
+[YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+neural network locates five facial landmarks on the device. Turn off
+**Follow face contours** under Advanced or pass `--no-guidance` to skip
+the detector. The app uses the photograph for all tones and facial
+detail. It never uploads a photo or stores landmarks.
+
+[Compare the new and Classic prints](docs/PROOFS.md).
+
+The sister project
 [MELLAN](https://github.com/hamorjoshua/MELLAN) renders the inverse style: a
 black-line copperplate / banknote engraving.
 
@@ -35,7 +43,15 @@ follow both edges of a stroke. The PNG scale setting has no effect on SVG.
 python woodcut_scratchboard.py portrait.jpg print.svg
 ```
 
-Keep `engraving_core.py` and `engraving_svg.py` beside `woodcut_scratchboard.py`.
+Keep `engraving_core.py`, `engraving_form.py`, `engraving_svg.py` and
+the `models/` folder alongside the renderer. The Python packages are
+NumPy and OpenCV. Without usable landmarks, local direction follows
+the photograph’s edges and broad lighting.
+
+Choose **Ink and paper** or use `--paper` for a textured colour PNG.
+The default raster stays 8-bit grayscale. The Python renderer returns
+a BGR array when paper is enabled. SVG always preserves the clean ink
+geometry, so a single set of controls can produce both masters.
 
 ## Local line direction and spacing
 
@@ -61,6 +77,9 @@ silhouette supplied by a transparent photo.
 
 | Flag | Default | What it does |
 | :--- | :--- | :--- |
+| `--no-guidance` | off | Skip the local face detector |
+| `--paper` | off | Render a colour ink and paper proof for raster output |
+| `--classic` | off | Use the earlier continuous woodcut screen |
 | `--work-dim` | `1600` | Longest edge before print scaling, in px |
 | `--line-period` | `11.0` | Gouge spacing in px. Higher means bolder, lower means finer |
 | `--warp-strength` | `26.0` | How strongly the gouges bend over the facial relief (px) |
@@ -68,7 +87,7 @@ silhouette supplied by a transparent photo.
 | `--black-clip` | `0.14` | Tone that becomes solid black |
 | `--white-clip` | `0.78` | White point with a soft transition to preserve light fabric |
 | `--contrast-gamma` | `1.15` | Gamma applied after clipping |
-| `--primary-angle` | `-10` | Angle of the main gouge screen (degrees) |
+| `--primary-angle` | `22` | Angle of the main gouge screen (degrees) |
 | `--speckle-density` | `0.0022` | Paper-tooth pinholes through the black ink |
 | `--border-frac` | `0.032` | White frame width as a fraction of the short edge |
 | `--texture` | `1.0` | Strength of short tapered cuts in dark fabric and hair (0–2) |
@@ -112,10 +131,11 @@ the render.
 
 ## Choosing a print
 
-**Classic** keeps a broad black block. **Fine cut** opens the shadows and
-spaces the lines more closely. **Bold cut** uses wider gouges and fewer
-short strokes. Turn down *Short cuts* if dark fabric is too busy. Set both
-*Frame width* and *Paper speckle* to zero for a clean, frameless print.
+**Carved** is the default. The light planes open into paper, with groups
+of tapered white cuts against solid shadows. **Fine cut** uses a narrower
+graver. **Bold cut** widens the marks and darkens the reserves. **Classic**
+reproduces the earlier continuous screen with its −10° angle. Try it with
+`--classic` to compare a portrait at the same working size.
 
 **Isolate subject** uses GrabCut for opaque photographs. It can pick up
 parts of a complex background. Turn it off to keep the scene or supply a
@@ -137,8 +157,8 @@ subpixel coverage at the final output resolution.
 
 WARD splits the white cuts between the main and cross screens to keep
 brightness even through the transition. Short marks taper away at the edges
-of features. Paper grain fades over dark facial details. Light ridges and dark valleys pick out hairs, pupils and
-creases. A narrow light bevel separates dark shoulders from the block.
+of features. Paper grain fades over dark facial details. Light ridges
+and dark valleys pick out hairs, pupils and creases. A narrow light bevel separates dark shoulders from the block.
 
 See [the algorithm guide](docs/ENGRAVING_ALGORITHMS.md) for the math and
 background.
@@ -199,6 +219,10 @@ Make common edits in WARD. From a MELLAN checkout, run
 or `python sync_shared.py --from-repo ../WARD` to use a local commit.
 Review the diff and run the tests before merging. A change in WARD
 alone cannot silently change an existing MELLAN release.
+
+The [historical print benchmark](benchmarks/README.md)
+in WARD compares both engines with nine open-access Cleveland Museum of
+Art scans. Its downloads are separate from the PWA.
 
 ## Tests
 

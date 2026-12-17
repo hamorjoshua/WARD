@@ -1,0 +1,128 @@
+[
+  {
+    "museum_id": 104070,
+    "artist": "Auguste Louis Lepère",
+    "title": "Self-Portrait",
+    "medium": "wood engraving",
+    "url": "https://openaccess-cdn.clevelandart.org/1922.237/1922.237_print.jpg",
+    "sha256": "78404736ee30e54fa08db98f03cfbcbe6960b21e6f2db1e119ef2839788856d1",
+    "crop": [
+      0.22,
+      0.14,
+      0.78,
+      0.59
+    ]
+  },
+  {
+    "museum_id": 106997,
+    "artist": "Henry Wolf",
+    "title": "Self-Portrait",
+    "medium": "wood engraving",
+    "url": "https://openaccess-cdn.clevelandart.org/1924.998/1924.998_print.jpg",
+    "sha256": "9ad1fc2cee45682ac83bb2dc104019c81086247bdb2811bc326cb1f288e17a02",
+    "crop": [
+      0.25,
+      0.12,
+      0.74,
+      0.5
+    ]
+  },
+  {
+    "museum_id": 106920,
+    "artist": "Thomas George Johnson",
+    "title": "Portrait of a Child",
+    "medium": "wood engraving",
+    "url": "https://openaccess-cdn.clevelandart.org/1924.929/1924.929_print.jpg",
+    "sha256": "59ec4f9745d81b9df9d9894727a14026b1b7bdea0929272afdcf27191d8e6716",
+    "crop": [
+      0.31,
+      0.08,
+      0.78,
+      0.37
+    ]
+  },
+  {
+    "museum_id": 127527,
+    "artist": "Käthe Kollwitz",
+    "title": "Proletariat:  No. 1  Out of Work",
+    "medium": "woodcut",
+    "url": "https://openaccess-cdn.clevelandart.org/1950.206/1950.206_print.jpg",
+    "sha256": "1c4480f2c76094ceaab0fc2d3f92408ba1789b477a0acef275f4cfa75b6720b3",
+    "crop": [
+      0.14,
+      0.05,
+      0.83,
+      0.4
+    ]
+  },
+  {
+    "museum_id": 135771,
+    "artist": "Félix Vallotton",
+    "title": "Poker",
+    "medium": "woodcut",
+    "url": "https://openaccess-cdn.clevelandart.org/1959.303/1959.303_print.jpg",
+    "sha256": "e7d8304735477d91c37f675410bd9b23f3a8b5b40fb065408fdc84a2b2ed86b0",
+    "crop": [
+      0.1,
+      0.18,
+      0.92,
+      0.7
+    ]
+  },
+  {
+    "museum_id": 163922,
+    "artist": "Claude Mellan",
+    "title": "Henriette-Marie d'Angleterre, duchess d'Orleans",
+    "medium": "engraving",
+    "url": "https://openaccess-cdn.clevelandart.org/2005.298/2005.298_print.jpg",
+    "sha256": "45244c8b44569f68a98f35aba6d4d53da84510ef2dcfee9f668e3a789f67c3e4",
+    "crop": [
+      0.33,
+      0.11,
+      0.77,
+      0.52
+    ]
+  },
+  {
+    "museum_id": 154635,
+    "artist": "Robert Nanteuil",
+    "title": "Louis XIV",
+    "medium": "engraving",
+    "url": "https://openaccess-cdn.clevelandart.org/1989.240/1989.240_print.jpg",
+    "sha256": "25ec56781a0396a60ca18b00dcc333caf0fba624f36c6ac1c6f30671a5e2b28a",
+    "crop": [
+      0.3,
+      0.25,
+      0.71,
+      0.58
+    ]
+  },
+  {
+    "museum_id": 122488,
+    "artist": "Robert Nanteuil",
+    "title": "Cardinal Richelieu",
+    "medium": "engraving",
+    "url": "https://openaccess-cdn.clevelandart.org/1942.754/1942.754_print.jpg",
+    "sha256": "f6d65226b62c238e4d724717384eb7401ce92ea8369bde63d6343537790b0ac4",
+    "crop": [
+      0.32,
+      0.23,
+      0.68,
+      0.54
+    ]
+  },
+  {
+    "museum_id": 668222,
+    "artist": "Claude Mellan",
+    "title": "St. Francis",
+    "medium": "engraving",
+    "url": "https://openaccess-cdn.clevelandart.org/2023.159/2023.159_print.jpg",
+    "sha256": "314fb0a17142e36122db54a62eb57e8e9fcfb7569432f31a5d07d71ea932bfae",
+    "crop": [
+      0.2,
+      0.22,
+      0.64,
+      0.49
+    ]
+  }
+]

@@ -102,13 +102,18 @@ def _outlines(points, successor):
 
 def export_svg(shape, paint):
     """Return self-contained SVG bytes. PNG print scaling never changes the artwork."""
-    h, w = shape
     points, links = _trace(shape, paint, scale=2)
+    return svg_polygons(shape, _outlines(points, links))
+
+
+def svg_polygons(shape, polygons):
+    """Serialize a set of closed outlines in twentieths of a design pixel."""
+    h, w = shape
     stream = BytesIO()
     stream.write((f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
                   f'width="{w}" height="{h}">\n<rect width="100%" height="100%" fill="white"/>\n'
                   '<path fill="black" fill-rule="evenodd" transform="scale(0.05)" d="').encode())
-    for polygon in _outlines(points, links):
+    for polygon in polygons:
         stream.write(b'M' + b' '.join(b'%d %d' % (x, y) for x, y in polygon.tolist()) + b'Z\n')
     stream.write(b'"/>\n</svg>\n')
     return stream.getvalue()

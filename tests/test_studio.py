@@ -134,3 +134,34 @@ class WorkerTest(unittest.TestCase):
             png = bridge["encode"]("png")
             encode.assert_called_once()
             np.testing.assert_array_equal(cv2.imdecode(png, cv2.IMREAD_UNCHANGED), result)
+
+
+class GuidanceTest(unittest.TestCase):
+    def test_five_points_and_structure_fallback(self):
+        from engraving_form import flow
+        from unittest.mock import patch
+
+        photo = core.prepare_photo(core.load_photo(str(Path(__file__).resolve().parents[1]
+                                                       / "examples" / "obama.jpg")), 512, False)
+        with patch("engraving_form.landmarks", side_effect=AssertionError("detector called")):
+            fallback = photo.form(False)
+            self.assertIsNone(fallback.points)
+            self.assertFalse(fallback.eyes.any())
+        guided = photo.form()
+        self.assertEqual(guided.points.shape, (5, 2))
+        self.assertIs(guided, photo.form())
+        self.assertGreater(guided.eyes.max(), 0.9)
+        curved = flow(guided, photo.gray.shape, 18, 22, True)
+        self.assertTrue(np.isfinite(curved).all())
+        self.assertGreater(np.std(curved - flow(fallback, photo.gray.shape, 18, 22, True)), 2)
+        self.assertFalse(flow(guided, photo.gray.shape, 18, 0).any())
+
+    def test_paper_is_deterministic_and_tinted(self):
+        from engraving_form import impression
+        ramp = np.tile(np.arange(256, dtype=np.uint8), (333, 1))
+        for wood in (False, True):
+            proof = impression(ramp, 87, 1, wood)
+            self.assertEqual(proof.shape, (333, 256, 3))
+            self.assertLess(proof[:, 0].mean(), 50)
+            self.assertGreater(proof[:, -1, 2].mean(), proof[:, -1, 0].mean())
+            np.testing.assert_array_equal(proof, impression(ramp, 87, 1, wood))

@@ -19,10 +19,12 @@ async function init({ pyFile, pyModule, pyParams, pyRender }) {
   await py.loadPackage(["numpy", "opencv-python"], { messageCallback: () => {} });
 
   status("Loading the engine…");
-  for (const file of ["engraving_core.py", "engraving_svg.py", pyFile, "engine.py"]) {
+  py.FS.mkdir("/home/pyodide/models");
+  for (const file of ["engraving_core.py", "engraving_form.py", "engraving_svg.py",
+                      "models/yunet.onnx", pyFile, "engine.py"]) {
     const response = await fetch(new URL(file, self.location));
     if (!response.ok) throw new Error(`Could not load ${file}.`);
-    py.FS.writeFile(`/home/pyodide/${file}`, await response.text());
+    py.FS.writeFile(`/home/pyodide/${file}`, new Uint8Array(await response.arrayBuffer()));
   }
   py.globals.set("MODULE", pyModule);
   py.globals.set("PARAMS", pyParams);

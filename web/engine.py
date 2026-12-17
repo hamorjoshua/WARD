@@ -58,8 +58,13 @@ def set_mask(name, buf, width, height):
 def half_size(photo):
     h, w = photo.gray.shape
     size = (max(1, w // 2), max(1, h // 2))
-    return Photo(*(cv2.resize(getattr(photo, field.name), size, interpolation=cv2.INTER_AREA)
+    small = Photo(*(cv2.resize(getattr(photo, field.name), size, interpolation=cv2.INTER_AREA)
                    for field in dataclasses.fields(photo)))
+    # Proxy maps use normalized coordinates. Keep the same eyes on release.
+    for key in ("_plain", "_guided"):
+        if hasattr(photo, key):
+            setattr(small, key, getattr(photo, key))
+    return small
 
 
 def render(params, selections, draft):
@@ -68,7 +73,8 @@ def render(params, selections, draft):
     p = _Params(**{k: type(_fields[k].default)(v) for k, v in params.to_py().items()
                    if k in _fields})
     regions = {k: Region(_masks[k], **v) for k, v in selections.to_py().items()}
-    key = (p.work_dim, p.isolate, p.auto_exposure)
+    guided = p.guided and getattr(p, "carved", True) and getattr(p, "technique", "") != "classic"
+    key = (p.work_dim, p.isolate, p.auto_exposure, guided)
     if _prepared is None or (not draft and _key != key):
         _prepared = _key = _draft = None
         _prepared = _mod.prepare_photo(_source, *key)
@@ -81,7 +87,7 @@ def render(params, selections, draft):
         factor = edge / p.work_dim
         noise = "wobble" if "wobble" in _fields else "burin_noise"
         p = dataclasses.replace(p, work_dim=edge, print_scale=1,
-                                line_period=p.line_period * factor,
+                                line_period=max(1.0, p.line_period * factor),
                                 warp_strength=p.warp_strength * factor
                                 * min(1600, p.work_dim) / min(1600, edge),
                                 **{noise: getattr(p, noise) * factor})

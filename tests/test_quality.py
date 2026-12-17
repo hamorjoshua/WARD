@@ -112,3 +112,19 @@ class EngravingQuality(unittest.TestCase):
         print_ = render(cutout, params)
         self.assertGreater(print_[:, :60].mean(), 5)
         self.assertEqual(print_[:, 72:184].max(), 0)
+
+    def test_gouges_have_tips_and_variable_pressure(self):
+        from woodcut_scratchboard import _gouge
+        run = np.linspace(0, 240, 1000, dtype=np.float32)
+        phase = np.full_like(run, 5)
+        _, thin = _gouge(phase, run, 10, np.full_like(run, 0.25))
+        self.assertGreater((thin == 0).mean(), 0.1)
+        self.assertGreater(thin.max(), 0.28)
+        self.assertGreater(np.unique(thin).size, 80)
+
+    def test_classic_and_carved_and_clean_vector(self):
+        old = render(self.ramp, replace(self.params, carved=False, primary_angle=-10))
+        new = render(self.ramp, self.params)
+        self.assertGreater(cv2.absdiff(old, new).mean(), 25)
+        self.assertEqual(render(self.ramp, self.params, vector=True),
+                         render(self.ramp, replace(self.params, paper=True), vector=True))
