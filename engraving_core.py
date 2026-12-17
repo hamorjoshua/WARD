@@ -20,6 +20,8 @@ def validate_controls(params):
         raise ValueError("print_scale must be 1 or 2")
     if params.line_period <= 0:
         raise ValueError("line_period must be positive")
+    if not -1 <= params.midtones <= 1:
+        raise ValueError("midtones must be within [-1, 1]")
     if not isinstance(params.seed, Integral) or params.seed < 0:
         raise ValueError("seed must be a nonnegative integer")
 
@@ -237,18 +239,54 @@ class Photo:
         return getattr(self, key)
 
 
-def balance_exposure(gray, fg):
+def _reduce_noise(gray, fg, step):
+    """Suppress sensor grain before exposure and the fine relief filters.
+
+    Sample near the source pitch on enlarged photos. The second difference
+    in both axes rejects smooth shading and straight edges. Its noise gain
+    is 6, and the median absolute value of a unit Gaussian is about 0.6745.
+    """
+    sample = gray[::step, ::step]
+    if min(sample.shape) < 5:
+        return gray, False
+    kernel = np.outer([1, -2, 1], [1, -2, 1]).astype(np.float32)
+    response = cv2.filter2D(sample, cv2.CV_16S, kernel)
+    interior = fg[step:-step:step, step:-step:step] > 0.5
+    values = response[1:-1, 1:-1][interior]
+    if values.size < 64:
+        return gray, False
+    sigma = float(np.median(np.abs(values))) / (6 * 0.6745)
+    if sigma <= 2:
+        return gray, False
+    strength = float(smoothstep(2, 6, sigma))
+    radius = min(5, 2 * step + 1)
+    clean = cv2.bilateralFilter(gray, 2 * radius + 1, min(55, 2.8 * sigma), radius / 2)
+    return cv2.addWeighted(gray, 1 - strength, clean, strength, 0), True
+
+
+def balance_exposure(gray, fg, *, grainy=False):
     """Open up dim and hazy photos without stretching near-flat sensor noise."""
     sample = gray[::3, ::3][fg[::3, ::3] > 0.5]
     if not sample.size:
         return gray
     lo, hi = np.percentile(sample, [1, 99])
     span = float(hi - lo)
-    amount = float(smoothstep(14, 52, span) * (1 - smoothstep(138, 212, span)))
+    signal = span
+    if grainy and span < 100:
+        # Even after filtering, residual grain can make a flat patch look
+        # like a faded photograph. Check for contrast over larger areas.
+        interior = cv2.erode(fg, np.ones((9, 9), np.uint8))[::3, ::3] > 0.5
+        if interior.any():
+            means = cv2.blur(gray, (9, 9))[::3, ::3][interior]
+            dark, bright = np.percentile(means, [1, 99])
+            signal = min(signal, float(bright - dark))
+    amount = float(smoothstep(14, 52, signal) * (1 - smoothstep(138, 212, span)))
     if amount <= 0:
         return gray
     gain = min(3.7, 210 / span)
-    offset = 14 - gain * lo
+    # Centre the range even when the noise limit caps gain. Anchoring the
+    # low end at 14 would turn a narrow range of pale tones into dark ink.
+    offset = 119 - gain * (lo + hi) / 2
     table = np.arange(256, dtype=np.float32)
     mapped = np.clip(table * gain + offset, 0, 255)
     table += (mapped - table) * amount
@@ -256,7 +294,7 @@ def balance_exposure(gray, fg):
 
 
 def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
-                  auto_exposure: bool = True, guided: bool = True) -> Photo:
+                  auto_exposure: bool = True, guided: bool = True, denoise: bool = True) -> Photo:
     """Prepare only source-dependent fields. The web worker reuses them between proofs."""
     img_bgr = as_u8(img_bgr)
     if (isolate and img_bgr.ndim == 3 and img_bgr.shape[2] == 4
@@ -276,8 +314,12 @@ def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
         img = resize_to_work_dim(to_bgr(img_bgr), work_dim)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         fg = estimate_foreground_mask(img, guided=guided) if isolate else np.ones(gray.shape, np.float32)
+    grainy = False
+    if denoise:
+        step = max(1, round(work_dim / max(img_bgr.shape[:2])))
+        gray, grainy = _reduce_noise(gray, fg, step)
     if auto_exposure:
-        gray = balance_exposure(gray, fg)
+        gray = balance_exposure(gray, fg, grainy=grainy)
     smooth = cv2.bilateralFilter(gray, d=7, sigmaColor=20, sigmaSpace=5).astype(np.float32) / 255.0
 
     # Normalized convolution prevents a bright wall from casting a false
@@ -294,7 +336,7 @@ def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
     return Photo(gray.astype(np.float32) / 255.0, smooth, fg, illumination, relief)
 
 
-def recover_tones(photo: Photo, lift: float, detail: float) -> np.ndarray:
+def recover_tones(photo: Photo, lift: float, detail: float, midtones: float = 0) -> np.ndarray:
     """Blend reflected light with exposure-normalized subject tones."""
     y = photo.smooth
     ratio = (y + 0.06) / (photo.illumination + 0.46)
@@ -307,6 +349,9 @@ def recover_tones(photo: Photo, lift: float, detail: float) -> np.ndarray:
     # Preserve the endpoints of the tonal range.
     recovered = np.clip(recovered, y ** 1.45, y ** 0.55)
     base = y + lift * (recovered - y)
+    if midtones:
+        # Monotone across the control range, fixing both pure black and white.
+        base += 0.8 * midtones * base * (1 - base)
     structure = y - photo.relief
     return np.clip(base + detail * 0.32 * structure, 0, 1)
 

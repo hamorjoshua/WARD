@@ -36,6 +36,27 @@ def exercise(page):
     reference = cv2.imread(str(ROOT / "_site/proof.png"), cv2.IMREAD_GRAYSCALE)
     # OpenCV builds can differ in decoder rounding and GrabCut boundaries.
     assert cv2.absdiff(normal, reference).mean() < 3
+    assert page.locator("#undo").is_disabled()
+    page.click("#split")
+    divider = page.locator("#divider")
+    original = page.locator("#orig")
+    assert original.is_visible()
+    divider.press("Shift+ArrowRight")
+    assert divider.get_attribute("aria-valuenow") == "60"
+    box = original.bounding_box()
+    page.mouse.move(box["x"] + 0.6 * box["width"], box["y"] + 50)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 0.3 * box["width"], box["y"] + 50, steps=4)
+    page.mouse.up()
+    assert abs(int(divider.get_attribute("aria-valuenow")) - 30) <= 1
+    assert original.evaluate("el => getComputedStyle(el).clipPath.startsWith('inset(')")
+    # Comparing never changes exports. Hold temporarily reveals the full photo.
+    page.locator("#compare").focus()
+    page.keyboard.down("Space")
+    assert divider.is_hidden() and original.is_visible()
+    page.keyboard.up("Space")
+    assert divider.is_visible()
+    np.testing.assert_array_equal(download()[1], normal)
     # SVG should be standalone, with holes and no embedded raster. Have
     # Chromium paint it, including the transform and compound fill rule.
     with page.expect_download() as result:
@@ -74,6 +95,16 @@ def exercise(page):
     assert cv2.absdiff(normal, proof).mean() < 5
     page.click("#zoom")
     assert page.locator("#print").is_visible()
+    canvas = page.locator("#canvas-wrap")
+    start_x = canvas.evaluate("el => el.scrollLeft")
+    page.mouse.move(120, 150)
+    page.mouse.down()
+    page.mouse.move(170, 150, steps=4)
+    page.mouse.up()
+    assert canvas.evaluate("el => el.scrollLeft") == start_x - 50
+    assert divider.is_visible()
+    divider.press("Escape")
+    assert original.is_hidden() and divider.is_hidden()
     page.click("#zoom")
 
     # Verify a drag does not export half-sized or stale results.
@@ -110,8 +141,30 @@ def exercise(page):
     page.get_by_text("Clear hair mask").click()
     wait()
     np.testing.assert_array_equal(download()[1], normal)
+    page.click("#undo")
+    wait()
+    assert page.locator("#mask-hair").evaluate("input => input.files[0].name") == "mask.png"
+    np.testing.assert_array_equal(download()[1], regional)
+    page.keyboard.press("Control+Shift+z")
+    wait()
+    np.testing.assert_array_equal(download()[1], normal)
+    page.locator("#p-midtones").evaluate("""slider => {
+        for (const value of [0.2, 0.4, 0.6]) {
+            slider.value = value;
+            slider.dispatchEvent(new Event("input"));
+        }
+        slider.dispatchEvent(new Event("change"));
+    }""")
+    wait()
+    assert download()[1].mean() > normal.mean() + 5
+    page.keyboard.press("Control+z")
+    wait()
+    assert page.locator("#p-midtones").input_value() == "0"
+    np.testing.assert_array_equal(download()[1], normal)
+    assert page.locator("#redo").is_enabled()
     page.click('[data-scale="2"]')
     wait()
+    assert page.locator("#redo").is_disabled()
 
     # Replace a photo mid-render, then queue another style on the new photo.
     page.locator("#styles button").nth(1).click()
@@ -121,6 +174,7 @@ def exercise(page):
     wait()
     name, square = download()
     assert name.startswith("icon-512-") and square.shape == (3200, 3200)
+    assert page.locator("#mask-hair").evaluate("input => input.files.length") == 0
     page.click(".advanced summary")
     page.locator("#p-work_dim").evaluate("""slider => {
         slider.value = 2400;
@@ -143,6 +197,10 @@ def exercise(page):
     wait()
     _, offline = download()
     np.testing.assert_array_equal(offline, normal)
+    assert page.locator("#undo").is_disabled()
+    page.click("#split")
+    assert divider.is_visible()
+    page.click("#split")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     print("Offline output matches the online proof.")
     # The paper proof is a colour PNG even when rendered offline.

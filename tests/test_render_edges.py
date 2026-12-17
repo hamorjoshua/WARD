@@ -61,3 +61,46 @@ class PhotoInputTests(unittest.TestCase):
         from_bytes = core.decode_photo(
             lambda mode: cv2.imdecode(np.frombuffer(data, np.uint8), mode), data[:2])
         np.testing.assert_array_equal(from_bytes, image)
+
+
+class ToneTests(unittest.TestCase):
+    def test_auto_exposure_centres_narrow_ranges_without_crushing_them(self):
+        for start in (10, 195):
+            gray = np.tile(np.arange(start, start + 52, dtype=np.uint8), (64, 1))
+            result = core.balance_exposure(gray, np.ones_like(gray))
+            self.assertAlmostEqual(result.mean(), 119, delta=1)
+            self.assertGreater(result.min(), 0)
+            self.assertLess(result.max(), 255)
+            self.assertTrue(np.all(np.diff(result.astype(int), axis=1) > 0))
+
+    def test_noise_reduction_preserves_hard_edges_and_clean_photos(self):
+        clean = np.full((153, 241), 50, np.uint8)
+        clean[:, 120:] = 190
+        noise = np.random.default_rng(11).normal(0, 12, clean.shape)
+        noisy = np.clip(clean + noise, 0, 255).astype(np.uint8)
+        for size in (241, 482):
+            def prepare(image, denoise=True):
+                return core.prepare_photo(image, size, False, False, denoise=denoise).gray
+            np.testing.assert_array_equal(prepare(clean), prepare(clean, False))
+            filtered = prepare(noisy)
+            raw = prepare(noisy, False)
+            self.assertLess(filtered[:, :100].std(), raw[:, :100].std() * 0.6)
+            edge = 120 * (size // 241)
+            self.assertGreater(filtered[:, edge].mean() - filtered[:, edge-1].mean(), 0.25)
+
+    def test_grain_alone_does_not_drive_exposure(self):
+        gray = np.random.default_rng(3).normal(156, 24, (240, 240)).astype(np.uint8)
+        result = core.prepare_photo(gray, 240, False).gray * 255
+        self.assertAlmostEqual(result.mean(), 156, delta=3)
+        self.assertLess(result.std(), 10)
+
+    def test_midtones_change_in_order_and_keep_ink_and_paper(self):
+        ramp = np.tile(np.arange(256, dtype=np.uint8), (48, 1))
+        photo = core.prepare_photo(ramp, 256, False, False)
+        photo.smooth = photo.gray.copy()
+        for amount in (-1, 0, 1):
+            tones = core.recover_tones(photo, 0, 0, amount)
+            self.assertEqual(tones.min(), 0)
+            self.assertEqual(tones.max(), 1)
+            self.assertTrue(np.all(np.diff(tones, axis=1) > 0))
+            self.assertAlmostEqual(tones[0, 128], 0.5 + 0.2 * amount, delta=0.003)

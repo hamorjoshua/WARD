@@ -134,12 +134,54 @@ body.dragging .stage { outline: 3px dashed var(--accent); outline-offset: -12px;
   box-shadow: 0 2px 18px #0003;
   background: #fff;
 }
-#print canvas { display: block; }
-#orig { visibility: hidden; }
+#print canvas { display: block; width: 100%; height: auto; }
+#orig { visibility: hidden; pointer-events: none; }
+.viewer.split:not(.comparing) #orig {
+  visibility: visible;
+  clip-path: inset(0 var(--clip) 0 0);
+  box-shadow: none;
+}
 .viewer.no-output #orig, .viewer.comparing #orig { visibility: visible; }
 .viewer:is(.no-output, .comparing) :is(canvas, #print) { visibility: hidden; }
 .viewer.no-output #orig { opacity: 0.55; filter: grayscale(1); }
-.viewer.actual-size .canvas-wrap { overflow: auto; }
+.viewer.actual-size .canvas-wrap { overflow: auto; cursor: grab; user-select: none; }
+.viewer.actual-size .canvas-wrap:active { cursor: grabbing; }
+.viewer { overflow: hidden; }
+.viewer.comparing #divider { visibility: hidden; }
+#divider {
+  position: absolute;
+  width: 44px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  display: grid;
+  place-items: center;
+}
+#divider::before {
+  content: "";
+  position: absolute;
+  height: 100%;
+  width: 2px;
+  background: white;
+  box-shadow: 0 0 3px #000b;
+}
+.viewer svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#divider svg {
+  position: relative;
+  background: white;
+  color: #151513;
+  border-radius: 50%;
+  box-shadow: 0 1px 6px #0006;
+}
+#divider:focus { outline: none; }
+#divider:focus-visible svg { outline: 3px solid var(--accent); }
 
 .busy {
   position: absolute;
@@ -252,9 +294,21 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
 }
 #reset:hover { color: var(--ink); text-decoration: underline; }
 .layout:has(.viewer[hidden]) :is(.pickers, .view-tools, .export) { display: none; }
-.view-tools { display: flex; justify-content: center; gap: 6px; padding: 0 10px 12px; }
-.view-tools .btn { font-size: 13px; padding: 7px 14px; }
-#zoom { min-width: 75px; }
+.view-tools { display: flex; justify-content: center; gap: 6px; padding: 0 6px 12px; }
+.view-tools .btn {
+  display: inline-flex;
+  gap: 5px;
+  justify-content: center;
+  align-items: center;
+  font-size: 13px;
+  padding: 7px 10px;
+  min-width: 38px;
+  min-height: 38px;
+}
+.view-tools .btn[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+.view-tools svg { width: 17px; height: 17px; }
+#compare { margin-left: 8px; }
+#zoom { min-width: 62px; }
 .output-panel { background: var(--surface); margin-top: auto; display: grid; gap: 9px; }
 @media (min-width: 761px) and (min-height: 600px) {
   .panel { padding: 0; overflow: hidden; }
@@ -262,6 +316,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
   .output-panel { margin: auto 16px 14px; }
 }
 .control.toggle input {
+  flex: none;
   appearance: none;
   background: var(--line);
   width: 37px;
@@ -334,6 +389,13 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
   .segments button { min-height: 38px; }
   .control input[type="range"] { height: 26px; }
   .empty { gap: 14px; }
+}
+@media (max-width: 365px) {
+  .view-tools { gap: 4px; }
+  .view-tools .btn { padding-inline: 6px; }
+  #compare { margin-left: 0; }
+  #split svg { display: none; }
+  #zoom { min-width: 54px; }
 }
 @media (max-height: 540px) and (min-width: 761px) {
   .empty { grid-template-rows: 1fr; grid-template-columns: minmax(0, 1fr) 55%; overflow: auto; }

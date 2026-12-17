@@ -55,12 +55,29 @@ The default raster stays 8-bit grayscale. The Python renderer returns
 a BGR array when paper is enabled. SVG always preserves the clean ink
 geometry, so a single set of controls can produce both masters.
 
+## Adjusting a portrait
+
+Use **Split** to compare the original on the left with the print on the
+right. Drag the divider or use the arrow keys. Shift moves it in larger
+steps. At **100%**, drag the print to check the eyes and hair.
+
+- If cheeks or clothing lose detail in solid ink, raise **Midtones**.
+  Lower it if the face looks washed out. Start with ±0.2. This setting
+  carries across styles and affects both PNG and SVG.
+- **Advanced → Reduce photo noise** checks for grain before enhancing
+  detail. Turn it off for deliberately grainy scans or fine textures
+  the filter smooths too much.
+- Use **Undo** and **Redo** for settings, style changes, masks and resets.
+  Ctrl/⌘ Z undoes the last edit. Add Shift to redo. Up to 30 edits and
+  six distinct masks stay in memory for the current photo.
+
 ## Local line direction and spacing
 
 Open **Region masks** after choosing a photo. Load grayscale masks
 that match the crop and orientation of the portrait. White selects
 a region, black leaves the lines alone and gray blends. Use a narrow
-feather along edges. The app forgets masks on reset or a new photo.
+feather along edges. **Reset all** clears masks. Undo can recover them
+until the edit leaves history, you open a new photo or you reload the app.
 
 ```bash
 python woodcut_scratchboard.py portrait.jpg print.svg \
@@ -94,6 +111,8 @@ silhouette supplied by a transparent photo.
 | `--border-frac` | `0.032` | White frame width as a fraction of the short edge |
 | `--texture` | `1.0` | Strength of short tapered cuts in dark fabric and hair (0–2) |
 | `--detail` | `1.0` | Contrast of fine features, glints and creases (0–2) |
+| `--midtones` | `0` | Darken (−1) or lighten (+1) intermediate tones |
+| `--no-denoise` | off | Skip adaptive grain reduction |
 | `--no-auto-exposure` | off | Leave the input exposure alone before local tone mapping |
 | `--full-image` | off | Process the whole photo without masking the backdrop |
 | `--print-scale` | `1` | Render lines at 1× or 2× the working dimensions |
@@ -176,7 +195,7 @@ renderer. OpenCV versions can differ slightly in decoding and segmentation.
 - Choose, take, drop, paste or share a photo. The worker reuses the prepared
   photo as you tune the print. Global settings persist between visits.
 - Drag a slider for a half-size preview. Release it for the selected
-  print size. Hold to compare or inspect the finished print at 100%.
+  print size. Use **Hold original** for a quick look at the photo.
 - Download a grayscale PNG or vector SVG. PNG compression runs only
   when you download or share a PNG.
 - Photos never leave the device. After the first visit (a one-time download

@@ -50,9 +50,25 @@
           <div id="print" role="img" aria-label="Full resolution print" hidden></div>
           <img id="orig" alt="Original photo">
         </div>
-        <div class="view-tools">
-          <button id="compare" class="btn" disabled>Hold to compare</button>
-          <button id="zoom" class="btn" disabled aria-pressed="false">100%</button>
+        <div id="divider" role="slider" tabindex="0" aria-label="Original photo visible"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden>
+          <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M13 11l-5 5 5 5m6-10 5 5-5 5" />
+          </svg>
+        </div>
+        <div class="view-tools" role="group" aria-label="Edit and inspect print">
+          <button id="undo" class="btn" title="Undo (Ctrl or ⌘ Z)" aria-label="Undo" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3L2 8l5 5M3 8h9a5 5 0 0 1 5 5v3"/></svg>
+          </button>
+          <button id="redo" class="btn" title="Redo (Ctrl or ⌘ Shift Z)" aria-label="Redo" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13 3l5 5-5 5m4-5H8a5 5 0 0 0-5 5v3"/></svg>
+          </button>
+          <button id="compare" class="btn" disabled title="Hold to compare with the original photo">Hold original</button>
+          <button id="split" class="btn" aria-pressed="false" title="Drag the divider to compare the photo and print" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v16M6 5H3v10h3m8-10h3v10h-3"/></svg>
+            Split
+          </button>
+          <button id="zoom" class="btn" disabled aria-pressed="false" title="Switch between fit and actual size">100%</button>
         </div>
         <div id="busy" class="busy" hidden>
           <div class="spinner" aria-hidden="true"></div>

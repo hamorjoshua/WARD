@@ -63,6 +63,8 @@ class WoodcutParams:
     paper: bool = False             # textured colour PNG
     carved: bool = True
     print_scale: int = 1            # re-screen at 1x or 2x without changing the design
+    denoise: bool = True            # adapt to sensor grain before recovering contrast
+    midtones: float = 0.0           # darker to lighter, preserving black and white
 
     def validate(self):
         validate_controls(self)
@@ -104,7 +106,7 @@ def paper_tooth(shape, density, rng):
 
 def _carving_fields(photo, p, rng):
     y = photo.smooth
-    tone = recover_tones(photo, 0.52, p.detail)
+    tone = recover_tones(photo, 0.52, p.detail, p.midtones)
     # A soft shoulder retains white cloth seams before the paper clips.
     shoulder = min(0.14, max(0, 1 - p.white_clip), (p.white_clip - p.black_clip) * 0.4)
     tone -= np.maximum(tone - (p.white_clip - shoulder), 0) * 0.47
@@ -201,7 +203,7 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
     t0 = time.time()
     rng = np.random.default_rng(p.seed)
     photo = prepared or prepare_photo(
-        img_bgr, p.work_dim, p.isolate, p.auto_exposure, p.guided and p.carved)
+        img_bgr, p.work_dim, p.isolate, p.auto_exposure, p.guided and p.carved, p.denoise)
     h, w = photo.gray.shape
     if verbose:
         print(f"[ward] {w}x{h} mask done ({time.time() - t0:.2f}s)")
@@ -320,6 +322,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="density of short cuts in hair and fabric (0 to 2)")
     ap.add_argument("--detail", type=float, default=d.detail,
                     help="local contrast and feature emphasis (0 to 2)")
+    ap.add_argument("--midtones", type=float, default=d.midtones,
+                    help="darken or lighten midtones (-1 to 1)")
+    ap.add_argument("--no-denoise", action="store_true", help="skip adaptive grain reduction")
     ap.add_argument("--no-auto-exposure", action="store_true", help="preserve the source exposure")
     ap.add_argument("--full-image", action="store_true", help="skip subject isolation")
     ap.add_argument("--print-scale", type=int, choices=(1, 2), default=d.print_scale,
@@ -340,7 +345,7 @@ def main(argv=None) -> int:
         speckle_density=a.speckle_density, border_frac=a.border_frac, seed=a.seed,
         texture=a.texture, detail=a.detail, isolate=not a.full_image, print_scale=a.print_scale,
         guided=not a.no_guidance, paper=a.paper, carved=not a.classic,
-        auto_exposure=not a.no_auto_exposure)
+        auto_exposure=not a.no_auto_exposure, denoise=not a.no_denoise, midtones=a.midtones)
     vector = Path(a.output).suffix.lower() == ".svg"
     try:
         out = render_woodcut_scratchboard(

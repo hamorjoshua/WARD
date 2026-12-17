@@ -26,7 +26,11 @@ const els = {
   share: $("#share"),
   svg: $("#svg"),
   masks: $("#masks"),
+  undo: $("#undo"),
+  redo: $("#redo"),
   compare: $("#compare"),
+  split: $("#split"),
+  divider: $("#divider"),
   zoom: $("#zoom"),
   reset: $("#reset"),
   install: $("#install"),
@@ -44,9 +48,12 @@ const state = {
   pending: null,       // keep only the most recent slider position
   serial: 0,
   regions: {},
+  maskFiles: {},
   drafting: false,
   full: null,          // current canvas and print dimensions
   actualSize: false,
+  split: false,
+  reveal: 50,
 };
 
 // ------------------------------------------------------------------ worker
@@ -63,7 +70,7 @@ worker.onmessage = ({ data }) => {
       state.defaults = data.defaults;
       state.params = { ...data.defaults, ...loadSaved() };
       state.regionDefaults = data.regions;
-      resetMasks();
+      buildMasks();
       buildStyles();
       buildControls();
       setStatus("Ready. Photos stay on this device.");
@@ -72,7 +79,7 @@ worker.onmessage = ({ data }) => {
     case "loaded":
       if (data.id !== state.loadId) return;
       state.loaded = true;
-      resetMasks();
+      buildMasks();
       requestRender();
       break;
     case "decode-failed":
@@ -138,7 +145,8 @@ function formatValue(spec, v) {
 }
 
 const sizeButtons = [...document.querySelectorAll("[data-scale]")];
-const keepOnStyleChange = ["work_dim", "print_scale", "isolate", "auto_exposure", "seed", "guided", "paper"];
+const keepOnStyleChange = ["work_dim", "print_scale", "isolate", "auto_exposure", "seed",
+                           "guided", "paper", "denoise", "midtones"];
 
 function buildStyles() {
   for (const style of config.styles) {
@@ -236,19 +244,85 @@ function buildControls() {
   }
 }
 
-function resetMasks() {
+function buildMasks() {
   $("#mask-hint").hidden = state.loaded;
-  if (state.ready) maskControls(els.masks, state.regionDefaults, state, worker, requestRender, setStatus);
+  if (state.ready) maskControls(els.masks, state.regionDefaults, state, requestRender, setStatus);
 }
 
 els.reset.addEventListener("click", () => {
   if (!state.ready) return;
-  for (const name of Object.keys(state.regions)) worker.postMessage({ type: "mask", id: state.loadId, name });
-  resetMasks();
+  state.regions = {};
+  state.maskFiles = {};
+  buildMasks();
   state.params = { ...state.defaults };
   save();
   buildControls();
   requestRender();
+});
+
+// History belongs to one photo. Store only committed settings, sharing each
+// immutable mask between edits. Neither photos nor masks go to localStorage.
+const edits = [];
+let editIndex = -1;
+
+function updateHistory() {
+  els.undo.disabled = editIndex <= 0;
+  els.redo.disabled = editIndex + 1 >= edits.length;
+}
+
+function syncMasks(previous) {
+  for (const name of Object.keys(state.regionDefaults)) {
+    const mask = state.maskFiles[name];
+    if (previous?.[name] === mask) continue;
+    // Keep the original buffer for undo. The worker gets one copy per change.
+    worker.postMessage({ type: "mask", id: state.loadId, name,
+                         bytes: mask?.bytes, width: mask?.width, height: mask?.height });
+  }
+}
+
+function rememberEdit() {
+  const settings = JSON.stringify({ params: state.params, regions: state.regions });
+  const current = edits[editIndex];
+  if (current?.settings === settings && Object.keys(state.regionDefaults).every(
+    name => current.masks[name] === state.maskFiles[name])) return;
+  syncMasks(current?.masks);
+  edits.length = editIndex + 1;
+  edits.push({ settings, masks: { ...state.maskFiles } });
+  // A single decoded mask can cost 5.76 MB. Limit their total as well as steps.
+  while (edits.length > 31 || new Set(edits.flatMap(e => Object.values(e.masks))).size > 6) {
+    edits.shift();
+  }
+  editIndex = edits.length - 1;
+  updateHistory();
+}
+
+function stepHistory(delta) {
+  const next = edits[editIndex + delta];
+  if (!next) return;
+  const focus = document.activeElement.id;
+  const previous = state.maskFiles;
+  editIndex += delta;
+  const { params, regions } = JSON.parse(next.settings);
+  state.params = params;
+  state.regions = regions;
+  state.maskFiles = { ...next.masks };
+  syncMasks(previous);
+  save();
+  buildControls();
+  buildMasks();
+  updateHistory();
+  document.getElementById(focus)?.focus({ preventScroll: true });
+  requestRender();
+}
+
+els.undo.onclick = () => stepHistory(-1);
+els.redo.onclick = () => stepHistory(1);
+document.addEventListener("keydown", event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || !state.loaded) return;
+  const key = event.key.toLowerCase();
+  if (key !== "z" && key !== "y") return;
+  event.preventDefault();
+  stepHistory(key === "y" || event.shiftKey ? 1 : -1);
 });
 
 // ------------------------------------------------------------------ input
@@ -260,8 +334,15 @@ function loadImage(blob, name) {
   state.loadId++;
   state.drafting = state.rendering = state.loaded = false;
   state.pending = null;
-  resetMasks();
+  edits.length = 0;
+  editIndex = -1;
+  updateHistory();
+  state.maskFiles = {};
+  state.regions = {};
+  buildMasks();
   state.full = null;
+  state.reveal = 50;
+  setSplit(false);
   if (state.actualSize) toggleZoom();
   els.print.replaceChildren();
   els.viewer.classList.remove("comparing");
@@ -390,6 +471,7 @@ function requestRender(draft = false) {
   setOutputEnabled(false);
   setCompare(false);
   if (!state.ready || !state.loaded) return;
+  if (!draft) rememberEdit();
   state.drafting = draft;
   state.pending = { type: "render", id: state.loadId, serial: ++state.serial, draft,
                     params: { ...state.params },
@@ -429,10 +511,13 @@ function onResult({ id, bytes, width, height, draft, ms }) {
   if (state.pending && !(draft && state.pending.draft)) return runPending();
   showBusy(false);
   try {
+    // Keep the same patch in view through a half-sized draft or a scale change.
+    const center = state.actualSize && state.full ? viewCenter() : null;
     const image = showPrint(els.print, bytes, width, height);
-    state.full = { image, width, height, color: bytes.byteLength === 3 * width * height };
+    state.full = { image, width, height, draft, color: bytes.byteLength === 3 * width * height };
     els.viewer.classList.remove("no-output");
     layoutPreview();
+    if (center) centerView(center);
     if (draft) {
       setStatus("Quick preview · release to render the print.");
     } else {
@@ -455,7 +540,8 @@ function layoutPreview() {
   const srcH = state.full?.height || els.orig.naturalHeight;
   if (!srcW || !srcH) return;
   const pad = 32;
-  const scale = state.actualSize ? 1 : Math.min(1, (els.wrap.clientWidth - pad) / srcW,
+  const zoom = state.full?.draft ? state.params.work_dim * state.params.print_scale / Math.max(srcW, srcH) : 1;
+  const scale = state.actualSize ? zoom : Math.min(1, (els.wrap.clientWidth - pad) / srcW,
                                                    (els.wrap.clientHeight - pad) / srcH);
   const cssW = Math.max(1, Math.floor(srcW * scale));
   const cssH = Math.max(1, Math.floor(srcH * scale));
@@ -465,6 +551,7 @@ function layoutPreview() {
   }
   els.print.hidden = !state.actualSize;
   els.out.hidden = state.actualSize;
+  positionDivider();
   if (!state.full || state.actualSize) return;
   els.wrap.scrollTo(0, 0);
 
@@ -488,7 +575,7 @@ function setStatus(text, isError = false) {
 }
 
 function setOutputEnabled(on) {
-  for (const b of [els.download, els.svg, els.share, els.compare, els.zoom]) b.disabled = !on;
+  for (const b of [els.download, els.svg, els.share, els.compare, els.split, els.zoom]) b.disabled = !on;
 }
 
 // ----------------------------------------------------------------- output
@@ -547,18 +634,102 @@ els.compare.addEventListener("keyup", () => setCompare(false));
 els.compare.addEventListener("blur", () => setCompare(false));
 els.compare.addEventListener("contextmenu", (e) => e.preventDefault());
 
+// Map the split position to the visible portion of the image, including when
+// a full-resolution tile is scrolled past the left edge of the viewport.
+function visibleArea() {
+  const box = els.wrap.getBoundingClientRect();
+  const photo = els.orig.getBoundingClientRect();
+  const left = Math.max(0, photo.left - box.left);
+  const right = Math.min(els.wrap.clientWidth, photo.right - box.left);
+  const top = Math.max(0, photo.top - box.top);
+  const bottom = Math.min(els.wrap.clientHeight, photo.bottom - box.top);
+  return { box, photo, left, right, top, bottom };
+}
+
+function positionDivider() {
+  if (!state.split) return;
+  const { box, photo, left, right, top, bottom } = visibleArea();
+  const x = left + (right - left) * state.reveal / 100;
+  const inset = Math.max(0, photo.right - box.left - x);
+  els.orig.style.setProperty("--clip", `${inset}px`);
+  Object.assign(els.divider.style, { left: `${x}px`, top: `${top}px`, height: `${bottom - top}px` });
+  els.divider.setAttribute("aria-valuenow", state.reveal);
+  els.divider.setAttribute("aria-valuetext", `${state.reveal}% original, ${100 - state.reveal}% print`);
+}
+
+function setSplit(on) {
+  state.split = on;
+  els.split.setAttribute("aria-pressed", String(on));
+  els.viewer.classList.toggle("split", on);
+  els.divider.hidden = !on;
+  positionDivider();
+}
+els.split.onclick = () => {
+  setSplit(!state.split);
+  if (state.split) els.divider.focus({ preventScroll: true });
+};
+els.wrap.addEventListener("scroll", positionDivider);
+els.divider.onpointerdown = event => {
+  els.divider.setPointerCapture(event.pointerId);
+};
+els.divider.onpointermove = event => {
+  if (!els.divider.hasPointerCapture(event.pointerId)) return;
+  const { box, left, right } = visibleArea();
+  const value = (event.clientX - box.left - left) / Math.max(1, right - left);
+  state.reveal = Math.round(100 * Math.max(0, Math.min(1, value)));
+  positionDivider();
+};
+els.divider.onkeydown = event => {
+  if (event.key === "Escape") {
+    setSplit(false);
+    els.split.focus();
+    return;
+  }
+  const step = event.shiftKey ? 10 : 1;
+  const value = { Home: 0, End: 100, ArrowLeft: state.reveal - step,
+    ArrowRight: state.reveal + step, ArrowUp: state.reveal + step, ArrowDown: state.reveal - step }[event.key];
+  if (value === undefined) return;
+  event.preventDefault();
+  state.reveal = Math.max(0, Math.min(100, value));
+  positionDivider();
+};
+
+function viewCenter() {
+  const { box, photo } = visibleArea();
+  return [(box.left + els.wrap.clientWidth / 2 - photo.left) / photo.width,
+          (box.top + els.wrap.clientHeight / 2 - photo.top) / photo.height];
+}
+
+function centerView([x, y]) {
+  const { box, photo } = visibleArea();
+  els.wrap.scrollBy(photo.left - box.left + x * photo.width - els.wrap.clientWidth / 2,
+                    photo.top - box.top + y * photo.height - els.wrap.clientHeight / 2);
+  positionDivider();
+}
+
 function toggleZoom() {
   state.actualSize = !state.actualSize;
   els.viewer.classList.toggle("actual-size", state.actualSize);
   els.zoom.setAttribute("aria-pressed", String(state.actualSize));
   els.zoom.textContent = state.actualSize ? "Fit" : "100%";
   layoutPreview();
-  if (state.actualSize) {
-    els.wrap.scrollLeft = (els.wrap.scrollWidth - els.wrap.clientWidth) / 2;
-    els.wrap.scrollTop = Math.max(0, els.wrap.scrollHeight * 0.4 - els.wrap.clientHeight / 2);
-  }
+  if (state.actualSize) centerView([0.5, 0.4]);
 }
 els.zoom.addEventListener("click", toggleZoom);
+
+// Native scrolling covers touch and trackpads. Drag the print with a mouse.
+els.wrap.onpointerdown = event => {
+  if (!state.actualSize || event.pointerType !== "mouse" || event.button !== 0) return;
+  const { clientX, clientY, pointerId } = event;
+  const { scrollLeft, scrollTop } = els.wrap;
+  els.wrap.setPointerCapture(pointerId);
+  els.wrap.onpointermove = e => {
+    if (e.pointerId === pointerId) {
+      els.wrap.scrollTo(scrollLeft + clientX - e.clientX, scrollTop + clientY - e.clientY);
+    }
+  };
+};
+els.wrap.onlostpointercapture = () => { els.wrap.onpointermove = null; };
 
 // ---------------------------------------------------- install & updates
 

@@ -70,7 +70,7 @@ def render(params, selections, draft):
     validate_controls(p)
     regions = {k: Region(_masks[k], **v) for k, v in selections.to_py().items()}
     guided = p.guided and getattr(p, "carved", True) and getattr(p, "technique", "") != "classic"
-    key = (p.work_dim, p.isolate, p.auto_exposure, guided)
+    key = (p.work_dim, p.isolate, p.auto_exposure, guided, p.denoise)
     if _prepared is None or (not draft and _key != key):
         _prepared = _key = _draft = None
         _prepared = _mod.prepare_photo(_source, *key)

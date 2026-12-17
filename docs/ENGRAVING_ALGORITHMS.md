@@ -13,7 +13,7 @@ in segmentation, landmark positions and numerical rounding.
 
 Both repositories ship the same `engraving_core.py`. The web worker caches
 one prepared photo, discarding it when the source, working size, isolation,
-exposure or face guidance setting changes. The renderer never modifies the cached arrays.
+exposure, noise reduction or face guidance setting changes. The renderer never modifies the cached arrays.
 
 - The default working size is 1600 px along the longer edge. An existing
   alpha channel with transparency supplies the matte, including holes and
@@ -28,15 +28,27 @@ exposure or face guidance setting changes. The renderer never modifies the cache
   without swallowing the frame. When the torso was missing, its coverage
   must improve as well. A local linear fit to full-size luminance refines the outline.
   Very small or unsuccessful selections fall back to the whole image.
+- *Reduce photo noise* estimates grain from the median absolute response
+  to a second difference in both axes inside the subject. Its sampling
+  interval approximates the original pixel pitch on enlarged photographs.
+  A bilateral pass fades in between estimated noise levels of 2 and 6
+  on the 8-bit scale. Clean inputs skip this pass. Fine repetitive textures
+  may resemble noise, so the user can disable it.
 - A bounded exposure correction uses the first and 99th percentiles inside
   the mask. Correction fades out for both flat and already broad ranges.
+  When the gain limit applies, both endpoints move toward the centre
+  of the target range. On grainy photos, contrast between local averages
+  limits the stretch to avoid amplifying noise on flat surfaces.
   The *Auto exposure* switch controls this step. Bilateral filtering
   smooths grain. Normalized Gaussian convolution
   `blur(luma × mask) / max(blur(mask), 0.03)` prevents the backdrop from
   dominating the illumination and relief maps. Broad blurs use a reduced
   grid to save work in WebAssembly.
 - Local tone recovery blends the photograph with a percentile-scaled
-  reflectance ratio. *Feature detail* adjusts local contrast and the
+  reflectance ratio. *Midtones* adjusts this base `b` by adding
+  `0.8 × midtones × b × (1 − b)`. The curve preserves black and white
+  and stays increasing for all settings from −1 to 1.
+  *Feature detail* adjusts local contrast and the
   light and dark accents from two scales of fine detail.
 
 ### Form, light and material
