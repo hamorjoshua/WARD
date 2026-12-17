@@ -126,7 +126,7 @@ body.dragging .stage { outline: 3px dashed var(--accent); outline-offset: -12px;
 }
 /* app.js sizes both elements explicitly; auto margins centre them without
    clipping when they are larger than the stage (100% zoom). */
-.canvas-wrap canvas, .canvas-wrap img {
+.canvas-wrap > :is(canvas, img, #print) {
   grid-area: 1 / 1;
   margin: auto;
   display: block;
@@ -134,6 +134,7 @@ body.dragging .stage { outline: 3px dashed var(--accent); outline-offset: -12px;
   box-shadow: 0 2px 18px #0003;
   background: #fff;
 }
+#print canvas { display: block; }
 #orig { visibility: hidden; }
 .viewer.no-output #orig, .viewer.comparing #orig { visibility: visible; }
 .viewer:is(.no-output, .comparing) :is(canvas, #print) { visibility: hidden; }
@@ -180,8 +181,8 @@ body.dragging .stage { outline: 3px dashed var(--accent); outline-offset: -12px;
 .control.toggle { display: flex; align-items: center; justify-content: space-between; }
 .control.toggle input { width: 20px; height: 20px; accent-color: var(--accent); }
 
-.advanced { border-top: 1px solid var(--line); padding-top: 10px; }
-.advanced summary { cursor: pointer; font-weight: 550; color: var(--muted); }
+.advanced, .regions { border-top: 1px solid var(--line); padding-top: 10px; }
+.advanced summary, .regions summary { cursor: pointer; font-weight: 550; color: var(--muted); }
 .advanced .controls { margin-top: 12px; }
 
 /* --------------------------------------------------------------- buttons */
@@ -338,3 +339,22 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
   .empty { grid-template-rows: 1fr; grid-template-columns: minmax(0, 1fr) 55%; overflow: auto; }
   .example { max-height: 55vh; }
 }
+
+.regions input[type="file"] { width: 100%; font-size: 13px; margin-top: 6px; }
+.regions fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.regions legend { padding: 0; font-size: 14px; font-weight: 600; }
+.regions .control { margin-top: 10px; }
+.regions .btn { padding: 5px 10px; margin-top: 6px; font-size: 13px; }
+.export .btn { padding-inline: 9px; font-size: 13px; }
+#masks { margin-top: 12px; }
+.regions ::file-selector-button {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 10px;
+  margin-right: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 550;
+  cursor: pointer;
+}
+.regions ::file-selector-button:hover { border-color: var(--muted); }

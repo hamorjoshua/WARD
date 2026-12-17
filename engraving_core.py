@@ -111,7 +111,7 @@ def _refine_mask(mask: np.ndarray, guide: np.ndarray) -> np.ndarray:
 
 
 def _portrait_seeds(shape):
-    """Soft head and shoulder prior when a busy backdrop confuses colour seeding."""
+    """Soft head and shoulder prior when colour seeding loses the torso."""
     h, w = shape
     y, x = np.ogrid[:h, :w]
     y, x = (y + 0.5) / h, np.abs((x + 0.5) / w - 0.5)
@@ -160,13 +160,16 @@ def estimate_foreground_mask(img_bgr: np.ndarray, iterations: int = 5) -> np.nda
     mask[sample & (distance < 3.5)] = cv2.GC_BGD
 
     fg = _segment(small, mask, iterations)
-    # With several background colours, a dark uniform or hat can match one
-    # side of the backdrop. Retry only when the first selection is suspect.
-    torso = fg[int(sh * 0.72):, int(sw * 0.35):int(sw * 0.65)]
+    # A pale shirt can disappear even against a nearly uniform wall.
+    # Keep the original mask if the extra pass only expands the backdrop.
+    torso = np.s_[int(sh * 0.72):, int(sw * 0.35):int(sw * 0.65)]
+    coverage = fg[torso].mean()
     busy = np.any(spread > (18, 7, 7))
-    if busy and (torso.mean() < 0.45 or fg.mean() < 0.22):
+    missing = coverage < 0.35
+    if missing or (busy and (coverage < 0.45 or fg.mean() < 0.22)):
         alternative = _segment(small, _portrait_seeds(fg.shape), iterations)
-        if alternative.mean() > fg.mean():
+        if (fg.mean() < alternative.mean() < 0.97
+                and (not missing or alternative[torso].mean() > coverage)):
             fg = alternative
     # A failed selection should never cut a synthetic ellipse out of the photo.
     if fg.mean() < 0.035:
@@ -271,6 +274,70 @@ def build_warp(photo: Photo, strength: float, wobble: float, rng) -> np.ndarray:
     return bend * (photo.relief - 0.45) - arch * min(1, strength / 16) + wobble * noise
 
 
+def subject_center(mask):
+    """Horizontal centre of mass in edge coordinates, bounded for an intact oval."""
+    w = mask.shape[1]
+    columns = mask.sum(axis=0, dtype=np.float64)
+    mass = columns.sum()
+    if mass < 1e-6:
+        return 0.5 * w
+    center = np.dot(columns, np.arange(w) + 0.5) / mass
+    # Radius is 44% of the width. Always leave a 1% margin on each side.
+    return float(np.clip(center, 0.45 * w, 0.55 * w))
+
+
+# Relative angles rotate all foreground layers together. First mask wins
+# where white areas overlap. Skin can explicitly protect the original screen.
+REGIONS = {"skin": (0, 1.0), "hair": (-55, 0.75), "clothing": (30, 1.3)}
+
+
+@dataclass
+class Region:
+    mask: np.ndarray
+    angle: float
+    spacing: float
+
+
+def prepare_regions(regions, shape):
+    """Normalize 8-bit grayscale masks once, before any band is painted."""
+    if regions and set(regions).difference(REGIONS):
+        raise ValueError("Region must be skin, hair or clothing")
+    result = []
+    for name in REGIONS:
+        if not regions or name not in regions:
+            continue
+        region = regions[name]
+        if not 0.5 <= region.spacing <= 2 or not np.isfinite(region.angle):
+            raise ValueError(f"Invalid angle or spacing for {name}")
+        mask = region.mask
+        if mask.ndim != 2 or not mask.size or mask.dtype not in (np.uint8, np.uint16):
+            raise ValueError("Region masks must be 8- or 16-bit grayscale")
+        if mask.shape != shape:
+            interp = cv2.INTER_AREA if mask.size > np.prod(shape) else cv2.INTER_LINEAR
+            mask = cv2.resize(mask, shape[::-1], interpolation=interp)
+        result.append(Region(as_u8(mask).astype(np.float32) / 255, region.angle, region.spacing))
+    return result
+
+
+def add_region_args(parser):
+    for key, (angle, spacing) in REGIONS.items():
+        parser.add_argument(f"--mask-{key}", help=f"white-on-black {key} selection")
+        parser.add_argument(f"--{key}-angle", type=float, default=angle, help="rotation in degrees")
+        parser.add_argument(f"--{key}-spacing", type=float, default=spacing, help="spacing multiplier (0.5–2)")
+
+
+def load_regions(args):
+    result = {}
+    for key in REGIONS:
+        path = getattr(args, "mask_" + key)
+        if path:
+            mask = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+            if mask is None:
+                raise ValueError(f"Cannot read {key} mask: {path}")
+            result[key] = Region(mask, getattr(args, key + "_angle"), getattr(args, key + "_spacing"))
+    return result
+
+
 def triangle_wave(u, period):
     """Distance from a stroke centre, in half-periods."""
     cycles = u / period
@@ -291,13 +358,20 @@ def coverage(wave, width, aa):
 class Band:
     """Sample smooth fields in strips, then cut the actual lines at print resolution."""
 
-    def __init__(self, shape, start, stop, scale):
+    def __init__(self, shape, start, stop, scale, regions=(), vector=False):
         self.scale = scale
+        self.vector = vector
         self.rows = slice(start, stop)
         self.x = (np.arange(shape[1] * scale, dtype=np.float32)[None, :] + 0.5) / scale - 0.5
         self.y = (np.arange(start, stop, dtype=np.float32)[:, None] + 0.5) / scale - 0.5
         if scale != 1:
             self.maps = cv2.convertMaps(*np.broadcast_arrays(self.x, self.y), cv2.CV_16SC2)
+
+        self.regions = []
+        for region in regions:
+            mask = self.sample(region.mask)
+            if mask.any():
+                self.regions.append(Region(mask, region.angle, region.spacing))
 
     def sample(self, field):
         if self.scale == 1:
@@ -305,20 +379,42 @@ class Band:
         return cv2.remap(field, *self.maps, interpolation=cv2.INTER_LINEAR,
                          borderMode=cv2.BORDER_REPLICATE)
 
-    def screen(self, angle, period, warp, width, softness=1.0):
+    def screen(self, angle, period, warp, width, softness=1.0, *, background=False):
+        base = self._stripe(angle, period, warp, width, softness)
+        result = base
+        if not background:
+            # Blend screen coverages, never angles multiplied by global
+            # coordinates. The latter creates phase folds at mask edges.
+            for region in reversed(self.regions):
+                local = base if region.angle == 0 and region.spacing == 1 else self._stripe(
+                    angle + region.angle, period * region.spacing, warp, width, softness)
+                result = result * (1 - region.mask) + local * region.mask
+        return result
+
+    def _stripe(self, angle, period, warp, width, softness):
         t = np.deg2rad(angle)
         phase = self.x * np.float32(np.sin(t)) + self.y * np.float32(np.cos(t)) + warp
+        if self.vector:
+            # Offset both sides of each centreline by period * width / 2.
+            # Preserve the signed edge through the 0.5 crossing for SVG.
+            offset = (width - triangle_wave(phase, period)) * (period / 2)
+            return np.where(width <= 0, 0, np.where(width >= 1, 1, np.clip(0.5 + offset, 0, 1)))
         aa = min(1.0, 2.0 * softness / (period * self.scale))
         return coverage(triangle_wave(phase, period), width, aa)
 
 
-def print_bands(shape, scale, paint):
+def print_bands(shape, scale, paint, *, regions=None, vector=False):
     if scale not in (1, 2):
         raise ValueError("print_scale must be 1 or 2")
+    prepared = prepare_regions(regions, shape)
+    if vector:
+        from engraving_svg import export_svg
+        return export_svg(shape, lambda start, stop, s: paint(
+            Band(shape, start, stop, s, prepared, vector=True)))
     h, w = shape
     out = np.empty((h * scale, w * scale), np.uint8)
     # Bound temporary memory even for 4800 px square exports in WebAssembly.
     for start in range(0, len(out), 128):
-        band = Band(shape, start, min(start + 128, len(out)), scale)
+        band = Band(shape, start, min(start + 128, len(out)), scale, prepared)
         out[band.rows] = np.clip(paint(band) * 255.0 + 0.5, 0, 255).astype(np.uint8)
     return out

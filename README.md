@@ -26,8 +26,36 @@ and choose **2× Print** in the app, or use
 python woodcut_scratchboard.py portrait.jpg print.png --print-scale 2
 ```
 
-Keep `engraving_core.py` beside `woodcut_scratchboard.py`. Both files are bundled
-into the offline app.
+For a scalable print, choose **Download SVG** or give the CLI an
+`.svg` output path. The file contains black ink outlines and a white
+page. It preserves cutouts and variable widths. Pen plotters will
+follow both edges of a stroke. The PNG scale setting has no effect on SVG.
+
+```bash
+python woodcut_scratchboard.py portrait.jpg print.svg
+```
+
+Keep `engraving_core.py` and `engraving_svg.py` beside `woodcut_scratchboard.py`.
+
+## Local line direction and spacing
+
+Open **Region masks** after choosing a photo. Load grayscale masks
+that match the crop and orientation of the portrait. White selects
+a region, black leaves the lines alone and gray blends. Use a narrow
+feather along edges. The app forgets masks on reset or a new photo.
+
+```bash
+python woodcut_scratchboard.py portrait.jpg print.svg \
+  --mask-hair hair.png --hair-angle -55 --hair-spacing 0.75 \
+  --mask-clothing coat.png --clothing-angle 30 --clothing-spacing 1.3
+```
+
+Rotation is relative to the global line angle. Spacing accepts 0.5–2
+times the global period. Use `--mask-skin`, `--skin-angle` and
+`--skin-spacing` for skin. The default skin settings protect the
+original lines wherever masks overlap. Skin takes precedence over hair,
+then clothing. All three masks are optional and independent of the
+silhouette supplied by a transparent photo.
 
 ## Options
 
@@ -109,7 +137,7 @@ subpixel coverage at the final output resolution.
 
 WARD splits the white cuts between the main and cross screens to keep
 brightness even through the transition. Short marks taper away at the edges
-of features. Light ridges and dark valleys pick out hairs, pupils and
+of features. Paper grain fades over dark facial details. Light ridges and dark valleys pick out hairs, pupils and
 creases. A narrow light bevel separates dark shoulders from the block.
 
 See [the algorithm guide](docs/ENGRAVING_ALGORITHMS.md) for the math and
@@ -124,9 +152,11 @@ WebAssembly), inside a Web Worker. The CLI and browser use the same
 renderer. OpenCV versions can differ slightly in decoding and segmentation.
 
 - Choose, take, drop, paste or share a photo. The worker reuses the prepared
-  photo as you tune the print. Settings persist between visits.
-- Hold to compare, inspect at 100%, then download or share the same lossless
-  grayscale PNG used for the preview.
+  photo as you tune the print. Global settings persist between visits.
+- Drag a slider for a half-size preview. Release it for the selected
+  print size. Hold to compare or inspect the finished print at 100%.
+- Download a grayscale PNG or vector SVG. PNG compression runs only
+  when you download or share a PNG.
 - Photos never leave the device. After the first visit (a one-time download
   of about 28 MB), the app works fully offline.
 - Slider defaults are read from the Python dataclass, so the web app and
@@ -149,14 +179,26 @@ Settings → Pages → Source: **GitHub Actions**. The app is then served at
 | `web/config.js` | App name, Python entry points and slider ranges (includes preset values) |
 | `web/app.js` | UI: input, controls, preview, export, install and update prompts |
 | `web/preview.js` | Reduces interference patterns when fine lines approach the display resolution |
-| `web/worker.js` | Loads Pyodide and bridges to the Python pipeline |
+| `web/worker.js` and `web/engine.py` | Load Pyodide, cache prepared photos and handle export requests |
+| `web/regions.js` | Reads local grayscale masks and builds their controls |
+| `engraving_svg.py` | Traces ink boundaries into closed SVG paths |
 | `web/sw.js` | Service worker: offline caches, update hand-off, share target |
 | `web/build.py` | Assembles `_site/` and bundles Pyodide (wheels verified against its lock file) |
 | `web/make_icons.py` | Regenerates the icons by running the pipeline on a lit sphere |
 
-Keep `engraving_core.py`, `tests/browser.py` and the shared web files
-(`app.js`, `preview.js`, `worker.js`, `sw.js`, `build.py`, `make_icons.py` and `styles.css`)
-in sync between MELLAN and WARD.
+### Shared code
+
+WARD is the source for the common engine, SVG exporter, algorithm guide,
+web template, worker, controls and shared tests. The app-specific renderer,
+configuration, manifest and artwork stay in each repository. MELLAN
+includes a snapshot with a WARD commit and per-file SHA-256 hashes.
+Its build and test suite check the snapshot without contacting GitHub.
+
+Make common edits in WARD. From a MELLAN checkout, run
+`python sync_shared.py --update` to pull the shared files from WARD main,
+or `python sync_shared.py --from-repo ../WARD` to use a local commit.
+Review the diff and run the tests before merging. A change in WARD
+alone cannot silently change an existing MELLAN release.
 
 ## Tests
 
@@ -165,9 +207,9 @@ python -m unittest discover -s tests
 ```
 
 After building, run the optional browser check with Python Playwright and
-Chromium installed (`python tests/browser.py`). It checks both print scales,
-switching photos mid-render, maximum size, and offline reload on a narrow
-viewport. It starts a temporary loopback server.
+Chromium installed (`python tests/browser.py`). It checks SVG fidelity, region boundaries,
+slider previews, both print scales, photo replacement, maximum size and
+offline reload on a narrow viewport. It starts a temporary loopback server.
 
 ## Getting the best results
 

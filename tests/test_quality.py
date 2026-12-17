@@ -104,3 +104,11 @@ class EngravingQuality(unittest.TestCase):
     def test_solid_paper_preserves_highlights_at_high_white_point(self):
         result = render(np.full_like(self.ramp, 255), replace(self.params, white_clip=0.95))
         self.assertTrue(np.all(result == 255))
+
+    def test_paper_tooth_preserves_inked_features(self):
+        cutout = np.zeros((160, 256, 4), np.uint8)
+        cutout[:, 64:192, 3] = 255
+        params = replace(self.params, work_dim=256, isolate=True, speckle_density=0.1)
+        print_ = render(cutout, params)
+        self.assertGreater(print_[:, :60].mean(), 5)
+        self.assertEqual(print_[:, 72:184].max(), 0)

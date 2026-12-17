@@ -25,13 +25,14 @@ import argparse
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from engraving_core import (Photo, build_warp, estimate_foreground_mask, gblur,
-                            load_bgr, load_photo, lowfreq_noise, prepare_photo, print_bands,
-                            recover_tones, resize_to_work_dim, smoothstep, to_bgr)
+from engraving_core import (Photo, add_region_args, build_warp, estimate_foreground_mask,
+                            gblur, load_bgr, load_photo, load_regions, lowfreq_noise, prepare_photo,
+                            print_bands, recover_tones, resize_to_work_dim, smoothstep, to_bgr)
 
 
 # --------------------------------------------------------------------------- #
@@ -121,7 +122,8 @@ def _carving_fields(photo, p, rng):
 
 
 def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
-                                verbose: bool = False, *, prepared: Photo | None = None) -> np.ndarray:
+                                verbose: bool = False, *, prepared: Photo | None = None,
+                                regions=None, vector: bool = False) -> np.ndarray | bytes:
     if p.work_dim <= 0 or p.line_period <= 0:
         raise ValueError("work_dim and line_period must be positive")
     if not 0 <= p.black_clip < p.white_clip <= 1:
@@ -156,10 +158,12 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
                                 band.sample(texture))
             cuts += (1 - cuts) * marks
         cuts = np.maximum(cuts, band.sample(light))
-        cuts *= 1 - band.sample(valley)
-        canvas = cuts * band.sample(photo.fg)
+        dark_features = band.sample(valley)
+        fg = band.sample(photo.fg)
+        canvas = cuts * (1 - dark_features) * fg
         if tooth is not None:
-            canvas = np.maximum(canvas, band.sample(tooth))
+            grain = band.sample(tooth) * (1 - fg * dark_features)
+            canvas = np.maximum(canvas, grain)
         if p.border_frac > 0:
             def edge(values, coords):
                 return np.interp(coords, np.arange(len(values)), values).astype(np.float32)
@@ -170,7 +174,7 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
             canvas = 1 - (1 - canvas) * inside
         return canvas
 
-    out = print_bands((h, w), p.print_scale, paint)
+    out = print_bands((h, w), p.print_scale, paint, regions=regions, vector=vector)
     if verbose:
         print(f"[ward] woodcut done ({time.time() - t0:.2f}s)")
     return out
@@ -184,7 +188,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         description="WARD: deterministic white-line woodcut / scratchboard portrait renderer.")
     ap.add_argument("input", help="input portrait image")
-    ap.add_argument("output", help="output PNG path")
+    ap.add_argument("output", help="output PNG or SVG path")
+    add_region_args(ap)
     ap.add_argument("--work-dim", type=int, default=d.work_dim,
                     help="longest edge before print scaling (default %(default)s)")
     ap.add_argument("--line-period", type=float, default=d.line_period,
@@ -227,13 +232,16 @@ def main(argv=None) -> int:
         speckle_density=a.speckle_density, border_frac=a.border_frac, seed=a.seed,
         texture=a.texture, detail=a.detail, isolate=not a.full_image, print_scale=a.print_scale,
         auto_exposure=not a.no_auto_exposure)
+    vector = Path(a.output).suffix.lower() == ".svg"
     try:
-        out = render_woodcut_scratchboard(load_photo(a.input), params, verbose=not a.quiet)
-    except (ValueError, FileNotFoundError) as exc:
+        out = render_woodcut_scratchboard(
+            load_photo(a.input), params, verbose=not a.quiet, regions=load_regions(a), vector=vector)
+        if vector:
+            Path(a.output).write_bytes(out)
+        elif not cv2.imwrite(a.output, out):
+            raise OSError(f"Could not write {a.output}")
+    except (ValueError, OSError, cv2.error) as exc:
         print(exc, file=sys.stderr)
-        return 1
-    if not cv2.imwrite(a.output, out):
-        print(f"Could not write {a.output}", file=sys.stderr)
         return 1
     if not a.quiet:
         print(f"[ward] wrote {a.output}")

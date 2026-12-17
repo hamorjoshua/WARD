@@ -10,6 +10,7 @@ export default {
   pyParams: "WoodcutParams",
   pyRender: "render_woodcut_scratchboard",
   outputSuffix: "woodcut",
+  headline: "Carve a portrait",
   busyText: "Carving…",
   styles: [
     { name: "Classic", params: {} },

@@ -67,7 +67,7 @@ export function drawPreview(image, canvas, w, h, pitch) {
   Object.assign(canvas, { width: w, height: h });
   const ctx = canvas.getContext("2d");
   if (filter) {
-    if (src === image) {
+    if (src === image && image.naturalWidth) {
       src = document.createElement("canvas");
       Object.assign(src, { width: image.naturalWidth, height: image.naturalHeight });
       src.getContext("2d").drawImage(image, 0, 0);
@@ -77,4 +77,38 @@ export function drawPreview(image, canvas, w, h, pitch) {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(src, 0, 0, w, h);
   }
+}
+
+// Expand grayscale in strips. Even a 4800² print fits in two canvases
+// smaller than the 16-megapixel limit on some mobile browsers.
+export function showGray(container, buffer, width, height) {
+  for (const tile of container.children) tile.width = 0;
+  container.replaceChildren();
+  const gray = new Uint8Array(buffer);
+  const rows = width * height > 16000000 ? Math.ceil(height / 4) * 2 : height;
+  let preview;
+  if (rows < height) {
+    preview = document.createElement("canvas");
+    Object.assign(preview, { width: width / 2, height: height / 2 });
+  }
+  for (let top = 0; top < height; top += rows) {
+    const tile = document.createElement("canvas");
+    Object.assign(tile, { width, height: Math.min(rows, height - top) });
+    const ctx = tile.getContext("2d", { alpha: false });
+    const strip = ctx.createImageData(width, Math.min(128, tile.height));
+    const pixels = new Uint32Array(strip.data.buffer);
+    // Make the alpha byte opaque on either byte order.
+    const bigEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 0;
+    const opaque = bigEndian ? 0x000000ff : 0xff000000;
+    const rgb = bigEndian ? 0x01010100 : 0x010101;
+    for (let y = 0; y < tile.height; y += strip.height) {
+      const offset = (top + y) * width;
+      const n = Math.min(pixels.length, (tile.height - y) * width);
+      for (let i = 0; i < n; i++) pixels[i] = opaque | gray[offset + i] * rgb;
+      ctx.putImageData(strip, 0, y);
+    }
+    container.append(tile);
+    if (preview) preview.getContext("2d").drawImage(tile, 0, top / 2, width / 2, tile.height / 2);
+  }
+  return preview || container.firstChild;
 }

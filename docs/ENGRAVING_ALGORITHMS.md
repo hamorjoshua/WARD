@@ -21,10 +21,12 @@ or exposure setting changes. The renderer never modifies the cached arrays.
   from appearing along the outline. Opaque images use a 500 px GrabCut proxy.
 - For a studio backdrop, median Lab colour and median absolute deviation
   on the upper sides identify reliable background seeds. Hair can extend
-  through the top and shoulders can touch the sides. If the backdrop varies
-  strongly and the selection misses the torso or most of the subject, a
-  second pass uses a soft head-and-shoulders prior. The larger selection
-  wins. A local linear fit to full-size luminance refines the outline.
+  through the top and shoulders can touch the sides. A second GrabCut pass
+  uses a soft head-and-shoulders prior if less than 35% of the lower
+  centre is selected, including on a uniform studio wall. The retry also
+  runs for weak selections on busy backdrops. It must increase coverage
+  without swallowing the frame. When the torso was missing, its coverage
+  must improve as well. A local linear fit to full-size luminance refines the outline.
   Very small or unsuccessful selections fall back to the whole image.
 - A bounded exposure correction uses the first and 99th percentiles inside
   the mask. Correction fades out for both flat and already broad ranges.
@@ -64,7 +66,10 @@ remains after crossing. This avoids a step in darkness at either threshold.
 Dark creases and point highlights accent facial features. A dark contour
 and paper gap separate the figure from the −34° background ruling. Its
 default coverage is 0.13. Set it to zero for white paper. The oval uses
-radii 0.44 times the width and 0.47 times the height.
+radii 0.44 times the width and 0.47 times the height. Its horizontal
+centre follows the foreground matte's centre of mass, constrained to
+45–55% of the width. This leaves at least 1% of paper on both sides.
+An empty or full matte keeps the oval centred.
 
 ### WARD
 
@@ -76,7 +81,9 @@ depend on light in hair and clothing, local edge strength and a seeded
 noise field. The darkest pixels stay inked. Bright ridges, an inside
 bevel, dark valleys and rescued glints keep the face and silhouette clear.
 The optional pinholes and hand-cut frame use the same design coordinates
-at both output sizes.
+at both output sizes. Multiplying paper tooth by
+`1 - foreground × valley` protects dark lashes, pupils and creases while
+leaving the background grain intact.
 
 ## 3. Print resolution
 
@@ -85,8 +92,12 @@ pixel centre back to that grid at `(index + 0.5) / 2 - 0.5`. Soft fields
 are interpolated and the periodic screens are evaluated again at these
 coordinates. The number of lines stays the same. The high-resolution
 image is painted in 128-row strips using global coordinates to limit
-temporary memory and avoid seams. The worker encodes an 8-bit grayscale
-PNG directly. Zoom, preview, download and share use this same result.
+temporary memory and avoid seams. During slider drags, the worker reuses half-size
+copies of the prepared fields and adjusts the period and displacement.
+Releasing the slider restores the requested working size and PNG scale.
+The worker transfers grayscale bytes directly to the preview. It encodes
+a lossless PNG only on download or share. At 100% zoom, very large
+prints span two canvases to stay within mobile canvas size limits.
 
 ---
 
@@ -104,47 +115,54 @@ PNG directly. Zoom, preview, download and share use this same result.
 
 ---
 
-## 5. High-Impact Paths for Expansion & Improvement
+## 5. Regional screens and SVG geometry
 
-Both scripts represent a clean baseline for fully automatic, single-pass processing. Below are the highest-leverage upgrades to move from "strong algorithmic filter" to "master-engraver control," ordered roughly from easiest to most ambitious.
+### Local direction and spacing
 
-### 1. Region-Aware Multi-Masking (Highest Visual Impact)
-**Current limitation:** A single primary screen angle and warp covers hair, skin, eyes, and clothing simultaneously. Real engravers change stroke direction, spacing, and style per material.
-**How to improve:**
-- Accept optional grayscale region masks (`--mask-hair`, `--mask-skin`, `--mask-clothes`) painted quickly in Photoshop/Procreate or exported from a lightweight face-parsing pass.
-- Assign each region its own screen parameters:
-  - **Hair:** Tighter `line_period` (`0.7×`), stronger flow-field alignment (structure tensor tangent), and higher white-ridge gain.
-  - **Skin:** Smooth, low-curvature relief warp with a high `crosshatch_threshold` so cheeks stay luminous.
-  - **Clothing:** Coarser spacing (`1.2×`), heavier cross-hatching, and an independent diagonal angle so the torso visually separates from the neck and jaw.
+Each optional grayscale mask follows the orientation and framing of
+the source photo. White applies the local screen, black preserves the
+underlying screen and intermediate grays blend their coverage. Keep the
+transition narrow to avoid broad patches of double hatching. All
+foreground layers in a region rotate together and keep their relative
+spacing. Blending the coverages avoids the phase discontinuities that
+would result from multiplying absolute coordinates by a varying angle.
+Background ruling, grain, silhouettes and frames stay independent.
 
-### 2. True 3D Geometry-Driven Warp Fields
-**Current limitation:** Both scripts approximate 3D surface elevation using blurred image luminance (`relief`). This works well under frontal or side-key studio lighting, but fails if a photo has cast shadows (e.g., a shadow from a hat or tree branch bends the lines as if it were a dent in the face).
-**How to improve:**
-- Replace the luminance relief map with a **3D facial surface normal or depth map** (for example, fitting a 3D Morphable Model or MediaPipe Face Mesh to extract smooth UV coordinates across the face).
-- Evaluating the engraving wave directly in **3D UV texture space** makes lines wrap authentically around the nose bridge, eye sockets, cheekbones, and chin regardless of lighting direction.
+| Mask, in priority order | Rotation from global screen | Spacing factor |
+| --- | ---: | ---: |
+| Skin | 0° | 1.00 |
+| Hair | −55° | 0.75 |
+| Clothing | +30° | 1.30 |
 
-### 3. Interactive Directional Guide Curves (Artist-in-the-Loop)
-**Current limitation:** Automatic fields cannot infer artistic intent (such as sweeping curves around a cheekbone or radiating strokes along a braid).
-**How to improve:**
-- Add a lightweight input format (e.g., a JSON list of 5–15 polylines drawn by the user over the photo).
-- Interpolate those sparse tangent vectors across the full image via **Radial Basis Functions (RBF)** or **Laplace / harmonic diffusion**, then integrate a smooth scalar phase field `φ(x, y)` whose gradient aligns with the interpolated field (`∇φ ⊥ T`).
-- This keeps 100% continuous, unbroken lines while giving the artist exact directional control.
+Skin defaults to the original screen so a white skin mask can protect
+the face from an overlapping hair or clothing selection. The browser
+keeps selections for the current photo only. In Python, pass
+`regions={"hair": Region(mask, -55, 0.75)}` with a 2D unsigned 8- or
+16-bit mask. Import `Region` from `engraving_core`.
 
-### 4. True Vector (SVG) & Pen-Plotter Export
-**Current limitation:** Both scripts output raster PNGs.
-**How to improve:**
-- Extract the zero-crossings (iso-contours) of each continuous screen `u(x, y) = k * period` using **Marching Squares** (`skimage.measure.find_contours` or custom NumPy lookup).
-- For each sampled point along a contour polyline, compute local stroke half-width from `darkness(x, y)` (or `tone(x, y)` in woodcut mode), offset left and right along the curve normal, and emit closed filled `<path>` polygons in an SVG.
-- For pen plotters (Axidraw, Cricut), emit centerlines with multi-pass offsets instead of filled polygons.
+### Vector print
 
-### 5. Real-Time WebGL Shader Port
-**Current limitation:** The offline app reuses photo preparation, but recomputes the screens in a Python worker after each edit.
-**How to improve:**
-- Because Stages 2–4 in both pipelines are pure per-pixel math over Gaussian blurs, the entire rendering loop translates directly into a **WebGL2 / GLSL fragment shader** (using separable Gaussian blur passes in framebuffers).
-- Users can drag sliders for spacing, warp amplitude, chiaroscuro clipping, cross-hatch thresholds, and border grain at 60 FPS in a browser, then export full-resolution PNGs.
+The SVG exporter reconstructs both edges of each varying-width stripe
+from the signed offset `(width - triangle_wave) × period / 2`. It combines
+the layers in floating point, including the frame, key lines and carved
+details. Marching squares traces the half-ink boundary on a 2× design
+grid before 8-bit quantization. Shared edge identifiers join strips.
+Bilinear saddle decisions preserve diagonal connections and a paper
+margin closes strokes at the page boundary.
 
-### 6. Optimizing Source Portraits (Including AI-Staged Reference Shots)
-When pairing these non-AI engraving engines with studio photography or AI-staged three-quarter portraits, source preparation dramatically improves output quality:
-- **Plain, contrasting backdrop:** A solid mid-gray or dark neutral background makes GrabCut silhouette extraction nearly flawless.
-- **Sculptural side-key lighting + rim light:** Rembrandt or 45° side lighting creates clean tonal planes for the 3D relief warp, while a subtle backlight/rim light along the hair and shoulders gives the woodcut white-ridge detector crisp edges to carve.
-- **Clothing contrast:** Dark textured fabrics (wool, denim, knit turtlenecks) work especially well in woodcut mode because the ridge extractor picks up natural folds without overwhelming the face.
+The resulting closed polygons are simplified to 0.1 design pixels
+and stored in 0.05 px units. Even-odd filling keeps holes open in
+solid ink. The SVG contains a white sheet and black path geometry.
+It scales independently of PNG print size. Very fine marks may fall
+between grid samples, and the vector edges can differ slightly from
+antialiased PNG pixels. Increase working size for more detail. For a
+pen plotter, use outline mode or convert fills to strokes in the
+plotter software. The export has no single-line toolpaths.
+
+## 6. Choosing a source portrait
+
+A contrasting wall makes the silhouette easier to isolate. A side
+light models the facial planes and a rim light picks out hair and
+shoulders. Dark textured fabrics give WARD useful ridges to carve.
+If the wall and shirt are indistinguishable, use a transparent PNG
+cutout to supply the silhouette directly.
