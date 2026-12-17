@@ -48,6 +48,27 @@ out = render_woodcut_scratchboard(load_bgr("portrait.jpg"), WoodcutParams(white_
 cv2.imwrite("woodcut.png", out)
 ```
 
+## Reference test case
+
+`examples/obama.jpg` is the reference portrait. It is the 2009 official
+portrait of Barack Obama by Pete Souza, a White House photograph and a US
+federal government work in the public domain. `examples/obama_woodcut.png` is its
+render at default settings:
+
+```bash
+python woodcut_scratchboard.py examples/obama.jpg examples/obama_woodcut.png
+```
+
+<p align="center">
+  <img src="examples/obama.jpg" width="32%" alt="Reference portrait">
+  <img src="examples/obama_woodcut.png" width="32%" alt="Rendered output">
+</p>
+
+`tests/test_example.py` runs the pipeline on this photo. It checks that the
+grey backdrop is masked out while the face, shirt and dark suit (which runs
+off the frame edges) stay in the figure, and it checks the ink coverage of
+the render.
+
 ## How it works
 
 1. **Chiaroscuro tone:** GrabCut isolates the subject. Bilateral smoothing
@@ -71,9 +92,15 @@ For the full write-up, see
 ### Implementation notes (where the code refines the design doc)
 
 - **GrabCut seeding:** the box is the documented `(0.05w, 0.03h, 0.90w, 0.96h)`,
-  but it is passed as a mask. Only the top rows and the *upper* side strips
-  are hard background, so a dark coat cropped by the frame edge stays in
-  the figure. Holes are filled and specks under 2 % of the frame are dropped.
+  but it is passed as a mask. The top strip and the side strips beside the
+  head (top 55 %) are hard background, so the backdrop colour model only
+  learns the backdrop. Below shoulder height, an edge pixel is seeded as
+  probable background only if its Lab colour is close to that backdrop;
+  everything else starts as probable foreground. A dark suit cropped by the
+  frame (as in the Obama reference) therefore stays in the figure, while a
+  backdrop that brightens toward the bottom is
+  still masked out. Interior holes are filled, and specks smaller than 2 %
+  of the frame are dropped. If GrabCut fails, a centred ellipse is used.
 - **Determinism:** OpenCV's global RNG, which GrabCut's k-means uses, is
   seeded before every call. Repeated renders in one process are therefore
   byte-identical.

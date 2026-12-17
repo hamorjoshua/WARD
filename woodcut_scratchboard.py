@@ -130,17 +130,35 @@ def estimate_foreground_mask(img_bgr: np.ndarray, iterations: int = 5) -> np.nda
                        interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
     sh, sw = small.shape[:2]
 
-    # Centred portrait box (0.05w, 0.03h, 0.90w, 0.96h). The lower side strips
-    # and bottom rows are only "probable" background so torsos cropped by the
-    # frame edge are not forced into the background colour model.
+    # Centred portrait box (0.05w, 0.03h, 0.90w, 0.96h). The strip above it
+    # and the side strips beside the head (top 55 %) are hard background, so
+    # the backdrop colour model is learned from the backdrop alone.
+    # Below shoulder height the frame edges are ambiguous: portraits are
+    # cropped through the torso, so a dark suit often touches the frame,
+    # while a backdrop lit with a gradient may also reach it. Those edge
+    # pixels are seeded as probable background only if their colour matches
+    # the hard backdrop; everything else starts as probable foreground.
     x0, y0 = int(0.05 * sw), int(0.03 * sh)
     x1, y1 = x0 + int(0.90 * sw), y0 + int(0.96 * sh)
-    mask = np.full((sh, sw), cv2.GC_PR_BGD, np.uint8)
-    mask[y0:y1, x0:x1] = cv2.GC_PR_FGD
-    mask[:y0, :] = cv2.GC_BGD
     shoulder = int(0.55 * sh)
-    mask[:shoulder, :x0] = cv2.GC_BGD
-    mask[:shoulder, x1:] = cv2.GC_BGD
+    hard_bg = np.zeros((sh, sw), bool)
+    hard_bg[:y0, :] = True
+    hard_bg[:shoulder, :x0] = True
+    hard_bg[:shoulder, x1:] = True
+    edge = np.zeros((sh, sw), bool)
+    edge[:, :x0] = True
+    edge[:, x1:] = True
+    edge[y1:, :] = True
+
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    ref = lab[hard_bg]
+    mu = ref.mean(axis=0)
+    sd = np.maximum(ref.std(axis=0), (4.0, 2.0, 2.0))
+    backdrop_like = np.sqrt((((lab - mu) / (6.0 * sd)) ** 2).sum(axis=-1)) < 1.0
+
+    mask = np.full((sh, sw), cv2.GC_PR_FGD, np.uint8)
+    mask[edge & backdrop_like] = cv2.GC_PR_BGD
+    mask[hard_bg] = cv2.GC_BGD
 
     bgd = np.zeros((1, 65), np.float64)
     fgd = np.zeros((1, 65), np.float64)
