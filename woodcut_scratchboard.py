@@ -6,11 +6,8 @@ Renders a portrait photograph as a high-contrast relief print: white gouge
 lines carved out of solid black ink, carved white rim highlights on dark hair
 and clothing, a speckled black block background and a hand-cut white frame.
 
-Like its sibling MELLAN (copperplate engraving), every hatching layer is a
-continuous phase-modulated threshold screen evaluated over a smoothly warped
-coordinate field, so gouges never break or collide. The tonal logic is
-inverted: white cuts widen with brightness instead of black lines widening
-with darkness.
+The default cuts vary in length, taper and pressure. Shadow planes reserve
+solid ink. The classic screen remains available with --classic.
 
 Dependencies: numpy, opencv-python.
 
@@ -30,6 +27,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from engraving_form import eye_detail, flow, impression
 from engraving_core import (Photo, add_region_args, build_warp, estimate_foreground_mask,
                             gblur, load_bgr, load_photo, load_regions, lowfreq_noise, prepare_photo,
                             print_bands, recover_tones, resize_to_work_dim, smoothstep, to_bgr)
@@ -48,7 +46,7 @@ class WoodcutParams:
     black_clip: float = 0.14          # tone mapped to solid black
     white_clip: float = 0.78          # tone mapped to paper white
     contrast_gamma: float = 1.15
-    primary_angle: float = -10.0
+    primary_angle: float = 22.0
     secondary_angle: float = 48.0
     texture_angle: float = 68.0
     ridge_gain: float = 7.5           # carved white highlight strength
@@ -60,6 +58,9 @@ class WoodcutParams:
     detail: float = 1.0             # local contrast and feature emphasis
     auto_exposure: bool = True      # restore dim or washed-out source tones
     isolate: bool = True            # separate the figure from the backdrop
+    guided: bool = True             # local five-point face guidance
+    paper: bool = False             # textured colour PNG
+    carved: bool = True
     print_scale: int = 1            # re-screen at 1x or 2x without changing the design
 
 
@@ -121,6 +122,63 @@ def _carving_fields(photo, p, rng):
     return tone, np.clip(light, 0, 1), valley, texture
 
 
+_CUT_VARIATION = np.sin(np.arange(4096, dtype=np.float32) * 12.989 + 0.73)
+
+
+def _gouge(phase, along, pitch, width):
+    """Cut successive tapered strokes, each with a different run and pressure."""
+    lane = np.floor(phase / pitch).astype(np.int32)
+    tool = _CUT_VARIATION[lane & 4095]
+    run = along / (pitch * (9.2 + 3.8*tool)) + 7.13 * tool
+    travel = run - np.floor(run)
+    # A quick entry and a much longer release. Highlights coalesce into
+    # areas of uncut paper. Shadow marks stay short and separate.
+    stop = 0.60 + 0.42*smoothstep(0.0, 0.50, width)
+    tip = smoothstep(0, 0.15, travel) * smoothstep(0, 0.33, stop - travel)
+    pressure = (1 - smoothstep(0.38, 0.92, width)) * (1.23*tip - 1)
+    cut = np.clip(width * (1 + pressure) + 0.15*tool*tip*width*(1-width), 0, 1)
+    # In very light wood the remaining slivers of ink taper as well.
+    pale = smoothstep(0.54, 0.87, width)
+    cut += pale * ((1 - cut) - (1 - width) * tip * (1.25 + 0.62*tool))
+    cut = np.clip(cut, 0, 1)
+    offset = (0.064 * pitch) * tip * (travel - 0.37) * (1 - cut)
+    return phase + offset, cut
+
+
+def _wood_fields(photo, p, form, tone, light, valley, texture):
+    """Separate solid masses, midtone cuts and fine accents before carving."""
+    shape = tone.shape
+    focus = form.field("focus", shape)
+    eyes = form.field("eyes", shape)
+    # Group neighbouring tones across flat planes, retaining feature edges.
+    radius = max(1.0, p.line_period * 0.51)
+    broad = gblur(tone, radius)
+    local = np.abs(broad - tone)
+    group = (1 - focus) * (1 - smoothstep(0.05, 0.21, local))
+    grouped = tone + group * 0.84 * (broad - tone)
+    mass = smoothstep(0.073, 0.89, grouped)
+    tone = grouped + 0.82 * (mass - grouped) * (1 - focus)
+    tone += 0.81 * (1 - tone) * smoothstep(0.72, 0.95, tone) * (1-focus)
+    # Fade the ruling over actual eyes. Keep the observed dark cores, glints
+    # and lid boundaries. Flat skin receives few isolated scratches.
+    fine = gblur(photo.gray, 0.67)
+    accent = eye_detail(photo, form)
+    light *= 0.42 + 0.58*np.maximum(focus, smoothstep(0.09, 0.27, local))
+    light = np.maximum(light, smoothstep(0.81, 0.95, fine))
+    light = np.maximum(light, eyes * smoothstep(0.43, 0.78, fine + 0.045*accent))
+    valley = np.maximum(valley, eyes * (1 - smoothstep(0.12, 0.32, fine + 0.055*accent)))
+    texture *= 1 - 0.9 * form.field("face", shape)
+    return tone, light, valley, texture
+
+
+def _block_grain(shape, density, rng):
+    """Clusters of broken fibres in dry patches of ink."""
+    dry = smoothstep(-0.3, 1.6, lowfreq_noise(shape, 34, rng))
+    flecks = rng.random(shape, dtype=np.float32) < density * (0.018 + 0.69*dry)
+    grit = cv2.GaussianBlur(flecks.astype(np.float32), (7, 5), 1.03, sigmaY=0.47)
+    return np.clip(grit * (1.3 + 2.3*dry), 0, 1)
+
+
 def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
                                 verbose: bool = False, *, prepared: Photo | None = None,
                                 regions=None, vector: bool = False) -> np.ndarray | bytes:
@@ -132,31 +190,62 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
         raise ValueError("contrast_gamma must be positive")
     t0 = time.time()
     rng = np.random.default_rng(p.seed)
-    photo = prepared or prepare_photo(img_bgr, p.work_dim, p.isolate, p.auto_exposure)
+    photo = prepared or prepare_photo(
+        img_bgr, p.work_dim, p.isolate, p.auto_exposure, p.guided and p.carved)
     h, w = photo.gray.shape
     if verbose:
         print(f"[ward] {w}x{h} mask done ({time.time() - t0:.2f}s)")
 
     warp = build_warp(photo, p.warp_strength, p.wobble, rng)
     tone, light, valley, texture = _carving_fields(photo, p, rng)
-    tooth = paper_tooth((h, w), p.speckle_density, rng) if p.speckle_density else None
+    if p.carved:
+        form = photo.form(p.guided)
+        warp *= 0.41
+        warp += flow(form, (h, w), p.primary_angle, p.warp_strength, wood=True)
+        tone, light, valley, texture = _wood_fields(photo, p, form, tone, light, valley, texture)
+    tooth = None
+    if p.speckle_density:
+        grain = _block_grain if p.carved else paper_tooth
+        tooth = grain((h, w), p.speckle_density, rng)
     if p.border_frac > 0:
         top, bottom, left, right = frame_edges((h, w), p.border_frac, rng)
 
     def paint(band):
         t = band.sample(tone)
         bend = band.sample(warp)
-        # Allocate part of the total cut to the cross screen. Compensate for
-        # overlap, so dropping out the cross strokes never darkens a brighter plane.
-        cross = 0.37 * t * smoothstep(0.035, 0.20, t) * (1 - smoothstep(0.28, 0.55, t))
-        main = (t - cross) / (1 - cross)
-        cuts = band.screen(p.primary_angle, p.line_period, bend, main)
-        second = band.screen(p.secondary_angle, p.line_period * 1.10, -0.52 * bend, cross)
-        cuts += (1 - cuts) * second
-        if p.texture:
-            marks = band.screen(p.texture_angle, p.line_period * 0.81, 0.78 * bend,
-                                band.sample(texture))
-            cuts += (1 - cuts) * marks
+        if p.carved:
+            hair, cloth = band.proxy(form.hair), band.proxy(form.cloth)
+            focus = band.proxy(form.focus)
+            # Bare highlights and dark reserves frame a series of angled cuts.
+            cross = 0.18 * t * smoothstep(0.11, 0.26, t) * (1 - smoothstep(0.28, 0.53, t))
+            cross *= (1 - focus) * (0.55 + 0.45 * band.proxy(form.grain))
+            # Lay the hair in locks and the dark cloth in coarser facets.
+            cross += (t - cross) * (0.78*hair + 0.53*cloth) * (1-focus) * (1 - smoothstep(0.24, 0.49, t))
+            # Change direction across a major shadow plane. Switch families
+            # where the gouges already taper to avoid a broad mesh of lines.
+            side = 1 - smoothstep(0.12, 0.26, t)
+            cross += (t - cross) * 0.94 * side * (1 - focus)
+            cross = np.minimum(cross, 0.92*t)
+            main = (t - cross) / (1 - cross)
+            cuts = band.screen(p.primary_angle, p.line_period, bend, main, tool=_gouge)
+            second = band.screen(-p.secondary_angle, p.line_period * 1.26,
+                                 -0.48*bend, cross, tool=_gouge)
+            cuts += (1 - cuts) * second
+            if p.texture:
+                short = band.sample(texture) * (1 + hair*0.6 + cloth*0.43)
+                marks = band.screen(p.texture_angle, p.line_period * 0.69,
+                                    0.91*bend, short, tool=_gouge)
+                cuts += (1 - cuts) * marks
+        else:
+            cross = 0.37 * t * smoothstep(0.035, 0.20, t) * (1 - smoothstep(0.28, 0.55, t))
+            main = (t - cross) / (1 - cross)
+            cuts = band.screen(p.primary_angle, p.line_period, bend, main)
+            second = band.screen(p.secondary_angle, p.line_period * 1.10, -0.52 * bend, cross)
+            cuts += (1 - cuts) * second
+            if p.texture:
+                marks = band.screen(p.texture_angle, p.line_period * 0.81, 0.78 * bend,
+                                    band.sample(texture))
+                cuts += (1 - cuts) * marks
         cuts = np.maximum(cuts, band.sample(light))
         dark_features = band.sample(valley)
         fg = band.sample(photo.fg)
@@ -177,7 +266,7 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
     out = print_bands((h, w), p.print_scale, paint, regions=regions, vector=vector)
     if verbose:
         print(f"[ward] woodcut done ({time.time() - t0:.2f}s)")
-    return out
+    return impression(out, p.seed, p.print_scale, wood=True) if p.paper and not vector else out
 
 
 # CLI
@@ -190,6 +279,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("input", help="input portrait image")
     ap.add_argument("output", help="output PNG or SVG path")
     add_region_args(ap)
+    ap.add_argument("--no-guidance", action="store_true", help="disable local face detection")
+    ap.add_argument("--paper", action="store_true", help="simulate ink and paper in the raster output")
+    ap.add_argument("--classic", action="store_true", help="use the original continuous cut screen")
     ap.add_argument("--work-dim", type=int, default=d.work_dim,
                     help="longest edge before print scaling (default %(default)s)")
     ap.add_argument("--line-period", type=float, default=d.line_period,
@@ -204,8 +296,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="tone mapped to paper white (default %(default)s)")
     ap.add_argument("--contrast-gamma", type=float, default=d.contrast_gamma,
                     help="gamma applied after clipping (default %(default)s)")
-    ap.add_argument("--primary-angle", type=float, default=d.primary_angle,
-                    help="primary gouge angle in degrees (default %(default)s)")
+    ap.add_argument("--primary-angle", type=float, default=None,
+                    help="primary gouge angle in degrees (22 carved, -10 classic)")
     ap.add_argument("--speckle-density", type=float, default=d.speckle_density,
                     help="paper-tooth pinhole density (default %(default)s)")
     ap.add_argument("--border-frac", type=float, default=d.border_frac,
@@ -220,7 +312,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--print-scale", type=int, choices=(1, 2), default=d.print_scale,
                     help="multiply output dimensions while keeping the same composition")
     ap.add_argument("-q", "--quiet", action="store_true", help="suppress progress output")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.primary_angle is None:
+        args.primary_angle = -10 if args.classic else d.primary_angle
+    return args
 
 
 def main(argv=None) -> int:
@@ -231,6 +326,7 @@ def main(argv=None) -> int:
         contrast_gamma=a.contrast_gamma, primary_angle=a.primary_angle,
         speckle_density=a.speckle_density, border_frac=a.border_frac, seed=a.seed,
         texture=a.texture, detail=a.detail, isolate=not a.full_image, print_scale=a.print_scale,
+        guided=not a.no_guidance, paper=a.paper, carved=not a.classic,
         auto_exposure=not a.no_auto_exposure)
     vector = Path(a.output).suffix.lower() == ".svg"
     try:

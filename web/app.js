@@ -1,6 +1,6 @@
 import config from "./config.js";
 import { maskControls } from "./regions.js";
-import { drawPreview, showGray } from "./preview.js";
+import { drawPreview, showPrint } from "./preview.js";
 
 const $ = (sel) => document.querySelector(sel);
 const STORE_KEY = `${config.id}-params`;
@@ -116,6 +116,11 @@ function loadSaved() {
     const valid = {};
     for (const { key, type, min, max } of config.params) {
       const value = saved[key];
+      if (type === "mode") {
+        const options = config.styles.map(style => style.params[key] ?? state.defaults[key]);
+        if (options.includes(value)) valid[key] = value;
+        continue;
+      }
       if (type === "toggle" ? typeof value === "boolean"
           : Number.isFinite(value) && value >= min && value <= max) valid[key] = value;
     }
@@ -133,7 +138,7 @@ function formatValue(spec, v) {
 }
 
 const sizeButtons = [...document.querySelectorAll("[data-scale]")];
-const keepOnStyleChange = ["work_dim", "print_scale", "isolate", "auto_exposure", "seed"];
+const keepOnStyleChange = ["work_dim", "print_scale", "isolate", "auto_exposure", "seed", "guided", "paper"];
 
 function buildStyles() {
   for (const style of config.styles) {
@@ -171,6 +176,9 @@ function updateChoices() {
   for (const button of sizeButtons) {
     button.setAttribute("aria-pressed", String(Number(button.dataset.scale) === state.params.print_scale));
   }
+  const spiral = state.params.technique === "spiral";
+  $("#regions").hidden = spiral;
+  $("#spiral-hint").hidden = !spiral;
   els.dimensions.textContent = `${state.params.work_dim * state.params.print_scale} px long edge`;
 }
 
@@ -179,7 +187,11 @@ function buildControls() {
   els.controls.replaceChildren();
   els.advanced.replaceChildren();
   for (const spec of config.params) {
-    if (!(spec.key in state.defaults)) continue;
+    if (!(spec.key in state.defaults) || spec.type === "mode") continue;
+    const { carved, technique } = state.params;
+    if ((carved === false || technique === "classic") && spec.key === "guided") continue;
+    if (technique === "spiral" && ["warp_strength", "crosshatch_threshold",
+        "deep_shadow_threshold", "burin_noise", "bg_angle"].includes(spec.key)) continue;
     const id = `p-${spec.key}`;
     const row = document.createElement("div");
     row.className = spec.type === "toggle" ? "control toggle" : "control";
@@ -366,7 +378,8 @@ function requestRender(draft = false) {
   if (!state.ready || !state.loaded) return;
   state.drafting = draft;
   state.pending = { type: "render", id: state.loadId, serial: ++state.serial, draft,
-                    params: { ...state.params }, regions: state.regions };
+                    params: { ...state.params },
+                    regions: state.params.technique === "spiral" ? {} : state.regions };
   if (draft) {
     // A keyboard change can fire both events in one frame. Skip redundant drafts.
     requestAnimationFrame(runPending);
@@ -400,8 +413,8 @@ function onResult({ id, bytes, width, height, draft, ms }) {
   if (state.pending && !(draft && state.pending.draft)) return runPending();
   showBusy(false);
   try {
-    const image = showGray(els.print, bytes, width, height);
-    state.full = { image, width, height };
+    const image = showPrint(els.print, bytes, width, height);
+    state.full = { image, width, height, color: bytes.byteLength === 3 * width * height };
     els.viewer.classList.remove("no-output");
     layoutPreview();
     if (draft) {
@@ -443,7 +456,7 @@ function layoutPreview() {
   const w = Math.max(1, Math.min(srcW, Math.round(cssW * dpr)));
   const h = Math.max(1, Math.min(srcH, Math.round(cssH * dpr)));
   const pitch = Math.max(w, h) * state.params.line_period / state.params.work_dim;
-  drawPreview(state.full.image, els.out, w, h, pitch);
+  drawPreview(state.full.image, els.out, w, h, pitch, state.full.color);
 }
 new ResizeObserver(() => layoutPreview()).observe(els.wrap);
 

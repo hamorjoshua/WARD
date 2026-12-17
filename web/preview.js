@@ -20,37 +20,40 @@ function kernels(input, output) {
   });
 }
 
-function reduceGray(src, ctx, w, h) {
+function reduce(src, ctx, w, h, color) {
   const pixels = src.getContext("2d").getImageData(0, 0, src.width, src.height).data;
   const cols = kernels(src.width, w);
   const rows = kernels(src.height, h);
   const tmp = new Float32Array(w * src.height);
-  // All three channels are identical and the print is opaque.
-  for (let y = 0; y < src.height; y++) {
-    for (let x = 0; x < w; x++) {
-      const { first, weights } = cols[x];
-      let sum = 0;
-      for (let j = 0; j < weights.length; j++) {
-        sum += weights[j] * pixels[4 * (y * src.width + first + j)];
-      }
-      tmp[y * w + x] = sum;
-    }
-  }
   const frame = ctx.createImageData(w, h);
-  for (let y = 0; y < h; y++) {
-    const { first, weights } = rows[y];
-    for (let x = 0; x < w; x++) {
-      let sum = 0;
-      for (let j = 0; j < weights.length; j++) sum += weights[j] * tmp[(first + j) * w + x];
-      const i = 4 * (y * w + x);
-      frame.data[i] = frame.data[i + 1] = frame.data[i + 2] = sum;
-      frame.data[i + 3] = 255;
+  // The default proof needs just one pass. Ink and paper uses true colour.
+  for (let channel = 0; channel < (color ? 3 : 1); channel++) {
+    for (let y = 0; y < src.height; y++) {
+      for (let x = 0; x < w; x++) {
+        const { first, weights } = cols[x];
+        let sum = 0;
+        for (let j = 0; j < weights.length; j++) {
+          sum += weights[j] * pixels[4 * (y * src.width + first + j) + channel];
+        }
+        tmp[y * w + x] = sum;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const { first, weights } = rows[y];
+      for (let x = 0; x < w; x++) {
+        let sum = 0;
+        for (let j = 0; j < weights.length; j++) sum += weights[j] * tmp[(first + j) * w + x];
+        const i = 4 * (y * w + x);
+        if (color) frame.data[i + channel] = sum;
+        else frame.data[i] = frame.data[i + 1] = frame.data[i + 2] = sum;
+        frame.data[i + 3] = 255;
+      }
     }
   }
   ctx.putImageData(frame, 0, 0);
 }
 
-export function drawPreview(image, canvas, w, h, pitch) {
+export function drawPreview(image, canvas, w, h, pitch, color = false) {
   // Bound CPU work on high-density displays. Larger proofs can show each
   // line individually, so let the browser handle the last step there.
   const filter = pitch < 3.2 && w * h < 800000 && Math.min(w, h) > 1;
@@ -72,19 +75,20 @@ export function drawPreview(image, canvas, w, h, pitch) {
       Object.assign(src, { width: image.naturalWidth, height: image.naturalHeight });
       src.getContext("2d").drawImage(image, 0, 0);
     }
-    reduceGray(src, ctx, w, h);
+    reduce(src, ctx, w, h, color);
   } else {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(src, 0, 0, w, h);
   }
 }
 
-// Expand grayscale in strips. Even a 4800² print fits in two canvases
+// Expand grayscale or BGR in strips. Even a 4800² print fits in two canvases
 // smaller than the 16-megapixel limit on some mobile browsers.
-export function showGray(container, buffer, width, height) {
+export function showPrint(container, buffer, width, height) {
   for (const tile of container.children) tile.width = 0;
   container.replaceChildren();
-  const gray = new Uint8Array(buffer);
+  const bytes = new Uint8Array(buffer);
+  const color = bytes.length === 3 * width * height;
   const rows = width * height > 16000000 ? Math.ceil(height / 4) * 2 : height;
   let preview;
   if (rows < height) {
@@ -104,7 +108,17 @@ export function showGray(container, buffer, width, height) {
     for (let y = 0; y < tile.height; y += strip.height) {
       const offset = (top + y) * width;
       const n = Math.min(pixels.length, (tile.height - y) * width);
-      for (let i = 0; i < n; i++) pixels[i] = opaque | gray[offset + i] * rgb;
+      if (color) {
+        for (let i = 0; i < n; i++) {
+          const src = (offset + i) * 3;
+          strip.data[4*i] = bytes[src + 2];
+          strip.data[4*i + 1] = bytes[src + 1];
+          strip.data[4*i + 2] = bytes[src];
+          strip.data[4*i + 3] = 255;
+        }
+      } else {
+        for (let i = 0; i < n; i++) pixels[i] = opaque | bytes[offset + i] * rgb;
+      }
       ctx.putImageData(strip, 0, y);
     }
     container.append(tile);

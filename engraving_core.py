@@ -134,7 +134,7 @@ def _segment(small, seeds, iterations):
     return _clean_mask(cv2.morphologyEx(fg, cv2.MORPH_CLOSE, kernel), 0.01)
 
 
-def estimate_foreground_mask(img_bgr: np.ndarray, iterations: int = 5) -> np.ndarray:
+def estimate_foreground_mask(img_bgr: np.ndarray, iterations: int = 5, *, guided=False) -> np.ndarray:
     """Seed GrabCut from upper side strips, allowing hair to run off the top."""
     h, w = img_bgr.shape[:2]
     if min(h, w) < 8 or max(h, w) > 20 * min(h, w):
@@ -171,6 +171,17 @@ def estimate_foreground_mask(img_bgr: np.ndarray, iterations: int = 5) -> np.nda
         if (fg.mean() < alternative.mean() < 0.97
                 and (not missing or alternative[torso].mean() > coverage)):
             fg = alternative
+    if guided and 0.035 < fg.mean() < 0.97:
+        from engraving_form import head_seeds
+        prior = head_seeds(small, fg, busy)
+        if prior is not None:
+            seeds, crown, lost = prior
+            alternate = _segment(small, seeds, min(3, iterations))
+            area = alternate.mean()
+            if (0.035 < area < min(0.97, fg.mean()+0.26)
+                    and (not lost or alternate[crown].mean() > fg[crown].mean())
+                    and (lost or area > fg.mean()*0.77)):
+                fg = alternate
     # A failed selection should never cut a synthetic ellipse out of the photo.
     if fg.mean() < 0.035:
         return np.ones((h, w), np.float32)
@@ -185,6 +196,13 @@ class Photo:
     fg: np.ndarray
     illumination: np.ndarray
     relief: np.ndarray
+
+    def form(self, guided=True):
+        from engraving_form import analyze
+        key = "_guided" if guided else "_plain"
+        if not hasattr(self, key):
+            setattr(self, key, analyze(self, guided))
+        return getattr(self, key)
 
 
 def balance_exposure(gray, fg):
@@ -206,7 +224,7 @@ def balance_exposure(gray, fg):
 
 
 def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
-                  auto_exposure: bool = True) -> Photo:
+                  auto_exposure: bool = True, guided: bool = True) -> Photo:
     """Prepare only source-dependent fields. The web worker reuses them between proofs."""
     img_bgr = as_u8(img_bgr)
     if (isolate and img_bgr.ndim == 3 and img_bgr.shape[2] == 4
@@ -223,7 +241,7 @@ def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
     else:
         img = resize_to_work_dim(to_bgr(img_bgr), work_dim)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        fg = estimate_foreground_mask(img) if isolate else np.ones(gray.shape, np.float32)
+        fg = estimate_foreground_mask(img, guided=guided) if isolate else np.ones(gray.shape, np.float32)
     if auto_exposure:
         gray = balance_exposure(gray, fg)
     smooth = cv2.bilateralFilter(gray, d=7, sigmaColor=20, sigmaSpace=5).astype(np.float32) / 255.0
@@ -359,6 +377,7 @@ class Band:
     """Sample smooth fields in strips, then cut the actual lines at print resolution."""
 
     def __init__(self, shape, start, stop, scale, regions=(), vector=False):
+        self.shape = shape
         self.scale = scale
         self.vector = vector
         self.rows = slice(start, stop)
@@ -379,21 +398,36 @@ class Band:
         return cv2.remap(field, *self.maps, interpolation=cv2.INTER_LINEAR,
                          borderMode=cv2.BORDER_REPLICATE)
 
-    def screen(self, angle, period, warp, width, softness=1.0, *, background=False):
-        base = self._stripe(angle, period, warp, width, softness)
+    def proxy(self, field):
+        """Sample cached proxy maps without enlarging all of them at once."""
+        if not hasattr(self, "_proxy_maps"):
+            x = (self.x + 0.5) * field.shape[1] / self.shape[1] - 0.5
+            y = (self.y + 0.5) * field.shape[0] / self.shape[0] - 0.5
+            self._proxy_maps = cv2.convertMaps(*np.broadcast_arrays(x, y), cv2.CV_16SC2)
+        return cv2.remap(field, *self._proxy_maps, interpolation=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)
+
+    def screen(self, angle, period, warp, width, softness=1.0, *, background=False, tool=None):
+        base = self._stripe(angle, period, warp, width, softness, tool)
         result = base
         if not background:
             # Blend screen coverages, never angles multiplied by global
             # coordinates. The latter creates phase folds at mask edges.
             for region in reversed(self.regions):
                 local = base if region.angle == 0 and region.spacing == 1 else self._stripe(
-                    angle + region.angle, period * region.spacing, warp, width, softness)
+                    angle + region.angle, period * region.spacing, warp, width, softness, tool)
                 result = result * (1 - region.mask) + local * region.mask
         return result
 
-    def _stripe(self, angle, period, warp, width, softness):
+    def _stripe(self, angle, period, warp, width, softness, tool):
         t = np.deg2rad(angle)
         phase = self.x * np.float32(np.sin(t)) + self.y * np.float32(np.cos(t)) + warp
+        if tool is not None:
+            along = self.x * np.float32(np.cos(t)) - self.y * np.float32(np.sin(t))
+            phase, width = tool(phase, along, period, width)
+        return self.stripe(phase, period, width, softness)
+
+    def stripe(self, phase, period, width, softness=1):
         if self.vector:
             # Offset both sides of each centreline by period * width / 2.
             # Preserve the signed edge through the 0.5 crossing for SVG.

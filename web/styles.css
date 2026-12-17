@@ -358,3 +358,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
   cursor: pointer;
 }
 .regions ::file-selector-button:hover { border-color: var(--muted); }
+
+#styles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+[data-app="mellan"] #styles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+[data-app="mellan"] #styles button { grid-column: span 2; }
+[data-app="mellan"] #styles button:nth-child(n+4) { grid-column: span 3; }
+#styles button { min-height: 36px; }

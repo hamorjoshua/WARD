@@ -139,6 +139,30 @@ def exercise(page):
     np.testing.assert_array_equal(offline, normal)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     print("Offline output matches the online proof.")
+    # The paper proof is a colour PNG even when rendered offline.
+    page.locator("#p-paper").evaluate("el => el.click()")
+    wait()
+    paper = download()[1]
+    assert paper.shape == (*normal.shape, 3)
+    assert np.mean(np.abs(paper[:, :, 2].astype(float) - paper[:, :, 0])) > 3
+    page.locator("#p-paper").evaluate("el => el.click()")
+    wait()
+    page.locator("#styles button", has_text="Classic").click()
+    wait()
+    classic = download()[1]
+    assert cv2.absdiff(normal, classic).mean() > 10
+    if page.locator("#styles button", has_text="Spiral").count():
+        page.locator("#styles button", has_text="Spiral").click()
+        wait()
+        assert page.locator("#regions").is_hidden()
+        assert page.locator("#spiral-hint").is_visible()
+        assert download()[1].mean() > 100
+        with page.expect_download() as result:
+            page.click("#svg")
+        root = ElementTree.fromstring(Path(result.value.path()).read_bytes())
+        d = root.find("{*}path").get("d")
+        assert (d.count("M"), d.count("Z")) == (1, 1)
+    print("Classic, paper and available vector modes passed offline.")
     # A subpixel stripe pattern should become an even grey on a narrow display.
     error = page.evaluate("""async () => {
         const { drawPreview } = await import("./preview.js");
