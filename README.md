@@ -3,8 +3,7 @@ Scratchboard/White-Line Wood Engraving
 
 `woodcut_scratchboard.py` turns a portrait photograph into a high-contrast
 white-line woodcut / scratchboard relief print. White gouge marks are carved
-out of solid black ink, and dark hair and clothing get carved white rim
-highlights. Behind the figure sits a speckled black block inside a hand-cut
+out of solid black ink. Behind the figure sits a speckled black block inside a hand-cut
 white frame. It is named after the American wood engraver Lynd Ward.
 
 The strokes are generated procedurally. By default, a bundled 233 kB
@@ -179,7 +178,8 @@ subpixel coverage at the final output resolution.
 WARD splits the white cuts between the main and cross screens to keep
 brightness even through the transition. Short marks taper away at the edges
 of features. Paper grain fades over dark facial details. Light ridges
-and dark valleys pick out hairs, pupils and creases. A narrow light bevel separates dark shoulders from the block.
+and dark valleys pick out hairs, pupils and creases. No outline is carved
+around the figure: its edge shows only where the photo has contrast.
 
 See [the algorithm guide](docs/ENGRAVING_ALGORITHMS.md) for the math and
 background.

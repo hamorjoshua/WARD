@@ -239,6 +239,23 @@ class Photo:
         return getattr(self, key)
 
 
+def _unmix_backdrop(gray, fg):
+    """Replace the backdrop's share of soft matte pixels with nearby figure tones.
+
+    An opaque photo's edge pixels mix figure and wall. Left alone, the wall's
+    tone traces the silhouette as a light or dark line in the print. A cutout
+    gets the same treatment from its premultiplied alpha. Pixels away from
+    the figure keep their tones for the face detector.
+    """
+    g = gray.astype(np.float32)
+    back = 1 - fg
+    near = gblur(fg, 4)
+    wall = gblur(g * back, 4) / np.maximum(gblur(back, 4), 1e-4)
+    figure = gblur(g * fg, 4) / np.maximum(near, 1e-4)
+    g += back * smoothstep(0.02, 0.2, near) * (figure - wall)
+    return np.rint(np.clip(g, 0, 255)).astype(np.uint8)
+
+
 def _reduce_noise(gray, fg, step):
     """Suppress sensor grain before exposure and the fine relief filters.
 
@@ -313,7 +330,11 @@ def prepare_photo(img_bgr: np.ndarray, work_dim: int, isolate: bool,
     else:
         img = resize_to_work_dim(to_bgr(img_bgr), work_dim)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        fg = estimate_foreground_mask(img, guided=guided) if isolate else np.ones(gray.shape, np.float32)
+        if isolate:
+            fg = estimate_foreground_mask(img, guided=guided)
+            gray = _unmix_backdrop(gray, fg)
+        else:
+            fg = np.ones(gray.shape, np.float32)
     grainy = False
     if denoise:
         step = max(1, round(work_dim / max(img_bgr.shape[:2])))

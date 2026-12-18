@@ -3,8 +3,8 @@
 WARD — deterministic white-line woodcut / scratchboard portrait renderer.
 
 Renders a portrait photograph as a high-contrast relief print: white gouge
-lines carved out of solid black ink, carved white rim highlights on dark hair
-and clothing, a speckled black block background and a hand-cut white frame.
+lines carved out of solid black ink, a speckled black block background and a
+hand-cut white frame.
 
 The default cuts vary in length, taper and pressure. Shadow planes reserve
 solid ink. The classic screen remains available with --classic.
@@ -131,10 +131,6 @@ def _carving_fields(photo, p, rng):
     texture *= (1 - smoothstep(0.025, 0.09, np.abs(ridge)))
     texture *= smoothstep(-0.55, 0.65, dash)
     texture = np.minimum(0.35, texture * p.texture * 0.225)
-
-    # A narrow inside bevel separates dark hair and shoulders from the block.
-    rim = smoothstep(0.08, 0.42, photo.fg - gblur(photo.fg, 2.8)) * dark
-    light = np.maximum(light, rim * p.detail)
     return tone, np.clip(light, 0, 1), valley, texture
 
 

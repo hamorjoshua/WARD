@@ -28,6 +28,11 @@ exposure, noise reduction or face guidance setting changes. The renderer never m
   without swallowing the frame. When the torso was missing, its coverage
   must improve as well. A local linear fit to full-size luminance refines the outline.
   Very small or unsuccessful selections fall back to the whole image.
+- Soft matte pixels of an opaque photo mix figure and wall. Within 4 px
+  blurs, the wall's share of each such pixel is replaced by the nearby
+  figure tone, as premultiplication does for a cutout. Otherwise the
+  wall's tone would trace the silhouette with a light or dark line.
+  Pixels away from the figure keep their tones for the face detector.
 - *Reduce photo noise* estimates grain from the median absolute response
   to a second difference in both axes inside the subject. Its sampling
   interval approximates the original pixel pitch on enlarged photographs.
@@ -120,8 +125,9 @@ evaluates the same table of widths by angle and turn and integrates
 coverage across the local edge. Mask rotations would break continuity
 and are unavailable for this technique.
 
-Dark creases and point highlights accent facial features. A dark contour
-and paper gap separate the figure from the −34° background ruling. Its
+Dark creases and point highlights accent facial features. No contour is
+drawn at the silhouette. The figure's tones and the change of direction
+against the −34° background ruling carry the edge. The ruling's
 default coverage is 0.13. Set it to zero for white paper. The oval uses
 radii 0.44 times the width and 0.47 times the height. Its horizontal
 centre follows the foreground matte's centre of mass, constrained to
@@ -135,8 +141,10 @@ the light to be cut from the block. In Classic, the +48° cross-gouge takes a fr
 `b` of the lower midtones. The −10° primary cut has width
 `(tone - b) / (1 - b)`, compensating for overlap. Short tapered +68° cuts
 depend on light in hair and clothing, local edge strength and a seeded
-noise field. The darkest pixels stay inked. Bright ridges, an inside
-bevel, dark valleys and rescued glints keep the face and silhouette clear.
+noise field. The darkest pixels stay inked. Bright ridges, dark valleys
+and rescued glints keep the face clear. No bevel is carved at the
+silhouette. A dark figure can merge into the block where the photo
+has no contrast.
 The optional pinholes and hand-cut frame use the same design coordinates
 at both output sizes. Multiplying paper tooth by
 `1 - foreground × valley` protects dark lashes, pupils and creases while
@@ -214,7 +222,7 @@ keeps selections for the current photo only. In Python, pass
 
 Except in Spiral mode, the SVG exporter reconstructs both edges of each varying-width stripe
 from the signed offset `(width - triangle_wave) × period / 2`. It combines
-the layers in floating point, including the frame, key lines and carved
+the layers in floating point, including the frame and carved
 details. Marching squares traces the half-ink boundary on a 2× design
 grid before 8-bit quantization. Shared edge identifiers join strips.
 Bilinear saddle decisions preserve diagonal connections and a paper
