@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 
 from engraving_form import eye_detail, flow, impression
-from engraving_core import (Photo, add_region_args, build_warp, estimate_foreground_mask,
+from engraving_core import (Laser, add_laser_args, laser_from_args, write_print, Photo, add_region_args, build_warp, estimate_foreground_mask,
                             gblur, load_bgr, load_photo, load_regions, lowfreq_noise, prepare_photo,
                             print_bands, recover_tones, resize_to_work_dim, smoothstep, to_bgr,
                             validate_controls)
@@ -200,7 +200,8 @@ def _block_grain(shape, density, rng):
 
 def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
                                 verbose: bool = False, *, prepared: Photo | None = None,
-                                regions=None, vector: bool = False) -> np.ndarray | bytes:
+                                regions=None, vector: bool = False,
+                                laser: Laser | None = None) -> np.ndarray | bytes:
     p.validate()
     t0 = time.time()
     rng = np.random.default_rng(p.seed)
@@ -287,10 +288,14 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
             canvas = 1 - (1 - canvas) * inside
         return canvas
 
-    out = print_bands((h, w), p.print_scale, paint, regions=regions, vector=vector)
+    # The screens cut white lines out of the block.
+    out = print_bands((h, w), p.print_scale, paint, regions=regions, vector=vector,
+                      laser=laser, ink_strokes=False)
     if verbose:
         print(f"[ward] woodcut done ({time.time() - t0:.2f}s)")
-    return impression(out, p.seed, p.print_scale, wood=True) if p.paper and not vector else out
+    if laser is not None or vector or not p.paper:
+        return out
+    return impression(out, p.seed, p.print_scale, wood=True)
 
 
 # CLI
@@ -303,6 +308,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("input", help="input portrait image")
     ap.add_argument("output", help="output PNG or SVG path")
     add_region_args(ap)
+    add_laser_args(ap)
     ap.add_argument("--no-guidance", action="store_true", help="disable local face detection")
     ap.add_argument("--paper", action="store_true", help="simulate ink and paper in the raster output")
     ap.add_argument("--classic", action="store_true", help="use the original continuous cut screen")
@@ -357,12 +363,11 @@ def main(argv=None) -> int:
         auto_exposure=not a.no_auto_exposure, denoise=not a.no_denoise, midtones=a.midtones)
     vector = Path(a.output).suffix.lower() == ".svg"
     try:
+        laser = laser_from_args(a)
         out = render_woodcut_scratchboard(
-            load_photo(a.input), params, verbose=not a.quiet, regions=load_regions(a), vector=vector)
-        if vector:
-            Path(a.output).write_bytes(out)
-        elif not cv2.imwrite(a.output, out):
-            raise OSError(f"Could not write {a.output}")
+            load_photo(a.input), params, verbose=not a.quiet, regions=load_regions(a),
+            vector=vector, laser=laser)
+        write_print(a.output, out, laser)
     except (ValueError, OSError, cv2.error) as exc:
         print(exc, file=sys.stderr)
         return 1

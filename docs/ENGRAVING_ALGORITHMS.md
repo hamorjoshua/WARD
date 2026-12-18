@@ -181,6 +181,32 @@ The worker transfers grayscale bytes directly to the preview. It encodes
 a lossless PNG only on download or share. At 100% zoom, very large
 prints span two canvases to stay within mobile canvas size limits.
 
+### Laser printers
+
+A laser driver halftones every grey pixel and resamples the image to the
+page. Antialiased edges then turn ragged, hairlines break up and narrow
+white gaps fill with toner. A laser print instead evaluates the screens
+directly at the printer's resolution: the long edge in inches times its
+dpi, 600 by default. The scale need not be a whole number. Each screen's
+stroke widths pass through printable limits before coverage:
+
+- Toner adds about 0.021 mm along every edge. Ink strokes are drawn that
+  much narrower and white strokes that much wider, so the printed tone
+  matches the screen proof.
+- Ink narrower than 0.085 mm (2 px at 600 dpi) and paper narrower than
+  0.127 mm (3 px) cannot print reliably. A stroke or gap below its limit
+  widens to it if it is at least half as wide, and vanishes otherwise.
+  Lines end bluntly instead of breaking into dots.
+- If a period is too small for both limits, each plane prints solid or
+  open.
+
+MELLAN's strokes are ink and WARD's are cut paper. The result is
+thresholded at half coverage. Ink specks smaller than the ink limit
+squared are removed and paper holes smaller than the paper limit
+squared are filled. The 1-bit PNG declares its resolution in a `pHYs`
+chunk, so viewers that honour it print at the chosen size. Printing at
+100% (actual size) keeps one image pixel per printer dot.
+
 ---
 
 The optional raster paper proof tints the ink and sheet, then adds

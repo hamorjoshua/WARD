@@ -4,6 +4,9 @@ import { drawPreview, showPrint } from "./preview.js";
 
 const $ = (sel) => document.querySelector(sel);
 const STORE_KEY = `${config.id}-params`;
+const LASER_KEY = `${config.id}-laser`;
+const LASER_SIZES = [4, 6, 8];   // long edge in inches at 600 dpi; 8 in is the 4800 px limit
+const LASER_DPI = 600;
 const MAX_FALLBACK_EDGE = 3200;   // cap for photos the browser has to decode for us
 
 const els = {
@@ -54,6 +57,7 @@ const state = {
   actualSize: false,
   split: false,
   reveal: 50,
+  laser: 0,            // long edge in inches for a laser print, or 0 for screen
 };
 
 // ------------------------------------------------------------------ worker
@@ -145,6 +149,44 @@ function formatValue(spec, v) {
 }
 
 const sizeButtons = [...document.querySelectorAll("[data-scale]")];
+const printerButtons = [...document.querySelectorAll("[data-printer]")];
+const laserButtons = [...document.querySelectorAll("[data-laser]")];
+
+// The printer only changes the download, never the preview or the history.
+function loadLaser() {
+  try {
+    const inches = Number(localStorage.getItem(LASER_KEY));
+    return LASER_SIZES.includes(inches) ? inches : 0;
+  } catch { return 0; }
+}
+function setLaser(inches) {
+  state.laser = inches;
+  try { localStorage.setItem(LASER_KEY, String(inches)); } catch { /* private mode */ }
+  updatePrinter();
+}
+let lastLaser = 6;
+function updatePrinter() {
+  const laser = state.laser;
+  if (laser) lastLaser = laser;
+  for (const b of printerButtons) {
+    b.setAttribute("aria-pressed", String((b.dataset.printer === "laser") === Boolean(laser)));
+  }
+  for (const b of laserButtons) b.setAttribute("aria-pressed", String(Number(b.dataset.laser) === laser));
+  $("#laser-sizes").hidden = !laser;
+  $(".print-size").hidden = Boolean(laser);
+  $("#laser-dimensions").textContent = laser
+    ? `${laser} in · ${laser * LASER_DPI} px` : "";
+  $("#printer-help").textContent = laser
+    ? `Pure black and white at ${LASER_DPI} dpi, with lines and gaps toner can hold. Print at 100% (actual size), not fit to page.`
+    : "Grey edges suit screens and inkjets.";
+  els.download.textContent = laser ? "Download laser PNG" : "Download PNG";
+}
+for (const b of printerButtons) {
+  b.addEventListener("click", () => setLaser(b.dataset.printer === "laser" ? lastLaser : 0));
+}
+for (const b of laserButtons) b.addEventListener("click", () => setLaser(Number(b.dataset.laser)));
+state.laser = loadLaser();
+updatePrinter();
 const keepOnStyleChange = ["work_dim", "print_scale", "isolate", "auto_exposure", "seed",
                            "guided", "paper", "denoise", "midtones"];
 
@@ -580,26 +622,41 @@ function setOutputEnabled(on) {
 
 // ----------------------------------------------------------------- output
 
+// PNG downloads and shares follow the printer choice. Each kind is cached
+// for the current print until any setting changes.
+function pngKey() { return state.laser ? `laser-${state.laser}` : "png"; }
+
 function requestExport(format) {
   if (!state.full || els.download.disabled) return;
-  if (format !== "svg" && state.full.png) return deliver(state.full.png, format);
+  const cached = format !== "svg" && state.full.files?.[pngKey()];
+  if (cached) return deliver(cached, format);
   setOutputEnabled(false);
-  setStatus(format === "svg" ? "Tracing ink outlines…" : "Encoding PNG…");
-  worker.postMessage({ type: "export", id: state.loadId, serial: state.serial, format });
+  const laser = format === "svg" ? 0 : state.laser;
+  setStatus(format === "svg" ? "Tracing ink outlines…"
+            : laser ? `Preparing a ${laser} in laser print…` : "Encoding PNG…");
+  worker.postMessage({ type: "export", id: state.loadId, serial: state.serial, format, laser });
 }
 
-function finishExport({ bytes, format }) {
+function finishExport({ bytes, format, laser }) {
   const type = format === "svg" ? "image/svg+xml" : "image/png";
   const blob = new Blob([bytes], { type });
-  if (format !== "svg") state.full.png = blob;
+  blob.laser = laser;
+  if (format !== "svg") {
+    state.full.files ??= {};
+    state.full.files[laser ? `laser-${laser}` : "png"] = blob;
+  }
   setOutputEnabled(true);
-  setStatus(`${format === "svg" ? "SVG" : "PNG"} ready · ${(blob.size / 1e6).toFixed(2)} MB`);
+  const size = `${(blob.size / 1e6).toFixed(2)} MB`;
+  setStatus(format === "svg" ? `SVG ready · ${size}`
+            : laser ? `Laser PNG ready · ${laser} in at ${LASER_DPI} dpi · ${size}. Print at actual size.`
+            : `PNG ready · ${size}`);
   deliver(blob, format);
 }
 
 async function deliver(blob, format) {
   const ext = format === "svg" ? "svg" : "png";
-  const name = `${state.source.name}-${config.outputSuffix}.${ext}`;
+  const kind = blob.laser ? `-laser-${blob.laser}in` : "";
+  const name = `${state.source.name}-${config.outputSuffix}${kind}.${ext}`;
   if (format === "share") {
     const file = new File([blob], name, { type: blob.type });
     if (!navigator.canShare?.({ files: [file] })) {

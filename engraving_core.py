@@ -444,6 +444,31 @@ def add_region_args(parser):
         parser.add_argument(f"--{key}-spacing", type=float, default=spacing, help="spacing multiplier (0.5–2)")
 
 
+def add_laser_args(parser):
+    parser.add_argument("--laser", type=float, metavar="INCHES",
+                        help="black-and-white PNG for a laser printer, this many inches on the long edge")
+    parser.add_argument("--laser-dpi", type=int, default=Laser.dpi,
+                        help="printer resolution for --laser (default %(default)s)")
+
+
+def laser_from_args(args):
+    return Laser(args.laser, args.laser_dpi) if args.laser else None
+
+
+def write_print(path, out, laser=None):
+    """Save a raster, vector or laser print to the path the user named."""
+    from pathlib import Path
+    target = Path(path)
+    if isinstance(out, bytes):
+        target.write_bytes(out)
+    elif laser is not None:
+        if target.suffix.lower() != ".png":
+            raise ValueError("Laser prints are saved as PNG.")
+        target.write_bytes(encode_laser_png(out, laser.dpi))
+    elif not cv2.imwrite(str(target), out):
+        raise OSError(f"Could not write {path}")
+
+
 def load_regions(args):
     result = {}
     for key in REGIONS:
@@ -473,15 +498,79 @@ def coverage(wave, width, aa):
                    np.minimum(1, 2 * width / aa))
 
 
+@dataclass(frozen=True)
+class Laser:
+    """A pure black-and-white toner print at the printer's native resolution.
+
+    Toner cannot hold a hairline, and it spreads into narrow paper gaps.
+    Widths are in millimetres, so the limits hold at any printer resolution.
+    """
+    long_edge: float = 6.0        # printed long edge, inches
+    dpi: int = 600                # native resolution of the printer
+    min_ink_mm: float = 0.085     # narrowest black line that prints solidly
+    min_paper_mm: float = 0.127   # narrowest white line toner leaves open
+    spread_mm: float = 0.021      # toner gain along each edge of the ink
+
+    def validate(self):
+        if not isfinite(self.long_edge) or not 0.5 <= self.long_edge <= 40:
+            raise ValueError("Laser print size must be 0.5-40 inches")
+        if not isinstance(self.dpi, Integral) or not 150 <= self.dpi <= 2400:
+            raise ValueError("Laser resolution must be 150-2400 dpi")
+        if not 1 <= self.long_edge * self.dpi <= 12000:
+            raise ValueError("Laser print would exceed 12000 px")
+
+    def px(self, mm):
+        return mm * self.dpi / 25.4
+
+    def scale(self, shape):
+        """Printer pixels per design pixel."""
+        return self.long_edge * self.dpi / max(shape)
+
+
+def _laser_cleanup(ink, laser):
+    """Drop isolated toner specks and fill paper pinholes too small to print."""
+    for value, size in ((1, laser.px(laser.min_ink_mm)), (0, laser.px(laser.min_paper_mm))):
+        mask = (ink == value).astype(np.uint8)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        small = stats[:, cv2.CC_STAT_AREA] < size * size
+        small[0] = False
+        if small.any():
+            ink[small[labels]] = 1 - value
+    return ink
+
+
+def encode_laser_png(ink: np.ndarray, dpi: int) -> bytes:
+    """Write a 1-bit PNG that declares its resolution, so it prints at size."""
+    image = np.where(ink, 0, 255).astype(np.uint8)
+    flags = [cv2.IMWRITE_PNG_COMPRESSION, 9]
+    if hasattr(cv2, "IMWRITE_PNG_BILEVEL"):
+        flags += [cv2.IMWRITE_PNG_BILEVEL, 1]
+    ok, png = cv2.imencode(".png", image, flags)
+    if not ok:
+        raise ValueError("Could not encode the laser print.")
+    import struct
+    import zlib
+    ppm = round(dpi / 0.0254)
+    body = b"pHYs" + struct.pack(">IIB", ppm, ppm, 1)
+    chunk = struct.pack(">I", 9) + body + struct.pack(">I", zlib.crc32(body))
+    data = png.tobytes()
+    # The IHDR chunk always ends 33 bytes in. Ancillary chunks may follow it.
+    return data[:33] + chunk + data[33:]
+
+
 class Band:
     """Sample smooth fields in strips, then cut the actual lines at print resolution."""
 
-    def __init__(self, shape, start, stop, scale, regions=(), vector=False):
+    def __init__(self, shape, start, stop, scale, regions=(), vector=False,
+                 laser=None, ink_strokes=True):
         self.shape = shape
         self.scale = scale
         self.vector = vector
+        self.laser = laser
+        self.ink_strokes = ink_strokes
         self.rows = slice(start, stop)
-        self.x = (np.arange(shape[1] * scale, dtype=np.float32)[None, :] + 0.5) / scale - 0.5
+        width = round(shape[1] * scale)
+        self.x = (np.arange(width, dtype=np.float32)[None, :] + 0.5) / scale - 0.5
         self.y = (np.arange(start, stop, dtype=np.float32)[:, None] + 0.5) / scale - 0.5
         if scale != 1:
             self.maps = cv2.convertMaps(*np.broadcast_arrays(self.x, self.y), cv2.CV_16SC2)
@@ -527,7 +616,32 @@ class Band:
             phase, width = tool(phase, along, period, width)
         return self.stripe(phase, period, width, softness)
 
+    def printable(self, width, period):
+        """Limit a screen's widths to lines and gaps that toner can hold.
+
+        A stroke is ink in black-line screens and paper in white-line ones.
+        Strokes or gaps thinner than the limit widen to it when they are at
+        least half as wide, otherwise they vanish. This keeps the tone on
+        average while every line that prints is solid.
+        """
+        laser = self.laser
+        if laser is None:
+            return width
+        pitch = np.float32(period * self.scale)
+        ink, paper = laser.px(laser.min_ink_mm), laser.px(laser.min_paper_mm)
+        spread = 2 * laser.px(laser.spread_mm)
+        lo, hi = (ink, paper) if self.ink_strokes else (paper, ink)
+        stroke = width * pitch
+        stroke = stroke - spread if self.ink_strokes else stroke + spread
+        stroke = np.where(stroke < lo / 2, 0, np.maximum(stroke, lo))
+        stroke = np.where(pitch - stroke < hi / 2, pitch, np.minimum(stroke, pitch - hi))
+        if pitch < lo + hi:
+            # Too fine for either limit: print each plane as solid or open.
+            stroke = np.where(width < 0.5, 0, pitch)
+        return np.clip(stroke / pitch, 0, 1).astype(np.float32)
+
     def stripe(self, phase, period, width, softness=1):
+        width = self.printable(width, period)
         if self.vector:
             # Offset both sides of each centreline by period * width / 2.
             # Preserve the signed edge through the 0.5 crossing for SVG.
@@ -537,18 +651,39 @@ class Band:
         return coverage(triangle_wave(phase, period), width, aa)
 
 
-def print_bands(shape, scale, paint, *, regions=None, vector=False):
+def print_bands(shape, scale, paint, *, regions=None, vector=False, laser=None,
+                ink_strokes=True):
+    """Paint the print in strips.
+
+    With ``laser`` the lines are cut at the printer's resolution and the
+    result is a boolean ink mask (True is toner) for ``encode_laser_png``.
+    ``ink_strokes`` says whether the screens draw ink or paper.
+    """
     if scale not in (1, 2):
         raise ValueError("print_scale must be 1 or 2")
     prepared = prepare_regions(regions, shape)
     if vector:
+        if laser is not None:
+            raise ValueError("Laser prints are raster only. Use PNG.")
         from engraving_svg import export_svg
         return export_svg(shape, lambda start, stop, s: paint(
             Band(shape, start, stop, s, prepared, vector=True)))
     h, w = shape
-    out = np.empty((h * scale, w * scale), np.uint8)
+    if laser is not None:
+        laser.validate()
+        scale = laser.scale(shape)
+        out = np.empty((round(h * scale), round(w * scale)), bool)
+    else:
+        out = np.empty((h * scale, w * scale), np.uint8)
     # Bound temporary memory even for 4800 px square exports in WebAssembly.
     for start in range(0, len(out), 128):
-        band = Band(shape, start, min(start + 128, len(out)), scale, prepared)
-        out[band.rows] = np.clip(paint(band) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        band = Band(shape, start, min(start + 128, len(out)), scale, prepared,
+                    laser=laser, ink_strokes=ink_strokes)
+        value = paint(band)
+        if laser is not None:
+            out[band.rows] = value < 0.5
+        else:
+            out[band.rows] = np.clip(value * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    if laser is not None:
+        return _laser_cleanup(out.view(np.uint8), laser).view(bool)
     return out

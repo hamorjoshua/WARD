@@ -104,3 +104,58 @@ class ToneTests(unittest.TestCase):
             self.assertEqual(tones.max(), 1)
             self.assertTrue(np.all(np.diff(tones, axis=1) > 0))
             self.assertAlmostEqual(tones[0, 128], 0.5 + 0.2 * amount, delta=0.003)
+
+
+class LaserTests(unittest.TestCase):
+    """Toner prints: only widths a laser printer can hold, in a 1-bit PNG at size."""
+
+    def test_strokes_and_gaps_either_print_solidly_or_vanish(self):
+        laser = core.Laser(long_edge=1, dpi=600)
+        widths = np.linspace(0, 1, 2001, dtype=np.float32)
+        for ink_strokes in (True, False):
+            band = core.Band((600, 600), 0, 4, 1.0, laser=laser, ink_strokes=ink_strokes)
+            pitch = 16
+            stroke = band.printable(widths, pitch) * pitch
+            gap = pitch - stroke
+            ink, paper = (stroke, gap) if ink_strokes else (gap, stroke)
+            for size, limit in ((ink, laser.px(laser.min_ink_mm)), (paper, laser.px(laser.min_paper_mm))):
+                printed = size[(size > 1e-4)]
+                self.assertTrue((printed >= limit - 1e-4).all(), (ink_strokes, printed.min(), limit))
+            self.assertTrue((np.diff(stroke) >= -1e-5).all(), "widths must stay in order")
+
+    def test_print_is_bilevel_at_the_requested_size_without_specks(self):
+        laser = core.Laser(long_edge=2, dpi=300)
+        h, w = 200, 150
+
+        def paint(band):
+            tone = np.broadcast_to(band.x / w, (len(band.y), band.x.shape[1]))
+            return 1 - band.screen(-7, 6.0, 0, tone)
+
+        ink = core.print_bands((h, w), 1, paint, laser=laser)
+        self.assertEqual(ink.dtype, bool)
+        self.assertEqual(ink.shape, (600, 450))
+        for value, size in ((True, laser.px(laser.min_ink_mm)), (False, laser.px(laser.min_paper_mm))):
+            n, _, stats, _ = cv2.connectedComponentsWithStats((ink == value).astype(np.uint8))
+            self.assertTrue((stats[1:, cv2.CC_STAT_AREA] >= size * size).all())
+        # Ink follows the tone across the ramp.
+        columns = ink.mean(axis=0)
+        self.assertLess(columns[:60].mean(), 0.2)
+        self.assertGreater(columns[-60:].mean(), 0.7)
+
+    def test_png_is_one_bit_and_declares_its_resolution(self):
+        ink = np.zeros((40, 30), bool)
+        ink[10:20, 5:25] = True
+        data = core.encode_laser_png(ink, 600)
+        self.assertEqual(data[24], 1)
+        start = data.index(b"pHYs")
+        ppm_x, ppm_y, unit = struct.unpack(">IIB", data[start + 4:start + 13])
+        self.assertEqual((round(ppm_x * 0.0254), round(ppm_y * 0.0254), unit), (600, 600, 1))
+        decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+        np.testing.assert_array_equal(decoded < 128, ink)
+
+    def test_invalid_laser_settings_and_vector_output_are_rejected(self):
+        for laser in (core.Laser(long_edge=0), core.Laser(dpi=100), core.Laser(long_edge=30, dpi=600)):
+            with self.assertRaises(ValueError):
+                laser.validate()
+        with self.assertRaisesRegex(ValueError, "raster"):
+            core.print_bands((10, 10), 1, lambda band: 1.0, vector=True, laser=core.Laser())

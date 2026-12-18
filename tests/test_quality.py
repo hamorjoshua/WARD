@@ -34,6 +34,18 @@ class EngravingQuality(unittest.TestCase):
         self.assertTrue((np.diff(levels) > -2).all(), levels)
         self.assertGreater(levels[-1] - levels[0], 180)
 
+    def test_laser_print_keeps_the_tone_of_the_normal_print(self):
+        normal = render(self.ramp, self.params)
+        ink = render(self.ramp, self.params, laser=core.Laser(long_edge=2, dpi=600))
+        self.assertEqual(ink.dtype, bool)
+        self.assertEqual(ink.shape, (560, 1200))
+        # Add back half a pixel of toner spread along every edge.
+        edges = (ink[:, 1:] != ink[:, :-1]).sum() + (ink[1:] != ink[:-1]).sum()
+        printed = ink.mean() + 0.5 * edges * np.pi / 4 / ink.size
+        self.assertAlmostEqual(printed, 1 - normal.mean() / 255, delta=0.04)
+        with self.assertRaisesRegex(ValueError, "raster"):
+            render(self.ramp, self.params, vector=True, laser=core.Laser())
+
     def test_print_recomputes_strokes_at_the_same_design_size(self):
         normal = render(self.ramp, self.params)
         large = render(self.ramp, replace(self.params, print_scale=2))

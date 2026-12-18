@@ -36,6 +36,24 @@ def exercise(page):
     reference = cv2.imread(str(ROOT / "_site/proof.png"), cv2.IMREAD_GRAYSCALE)
     # OpenCV builds can differ in decoder rounding and GrabCut boundaries.
     assert cv2.absdiff(normal, reference).mean() < 3
+
+    # A laser print is pure black and white at 600 dpi on the chosen long edge.
+    page.click('[data-printer="laser"]')
+    page.click('[data-laser="6"]')
+    assert page.locator(".print-size").is_hidden()
+    with page.expect_download() as result:
+        page.click("#download")
+    data = Path(result.value.path()).read_bytes()
+    assert result.value.suggested_filename.endswith("-laser-6in.png")
+    laser = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert laser.shape == (3600, 2439) and set(np.unique(laser)) <= {0, 255}
+    assert data[24] == 1 and b"pHYs" in data[:64], "expected a 1-bit PNG declaring its dpi"
+    ppm = int.from_bytes(data[data.index(b"pHYs") + 4:][:4], "big")
+    assert round(ppm * 0.0254) == 600
+    ink = cv2.resize((laser < 128).astype(np.float32), normal.shape[::-1], interpolation=cv2.INTER_AREA)
+    assert abs(ink.mean() - (1 - normal.mean() / 255)) < 0.06
+    page.click('[data-printer="screen"]')
+    np.testing.assert_array_equal(download()[1], normal)
     assert page.locator("#undo").is_disabled()
     page.click("#split")
     divider = page.locator("#divider")

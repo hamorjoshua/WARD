@@ -114,6 +114,19 @@
           </div>
           <p class="help">2× redraws the lines at twice the resolution.</p>
         </div>
+        <div class="printer">
+          <div class="section-head">Printer <span id="laser-dimensions"></span></div>
+          <div class="segments" role="group" aria-label="Printer">
+            <button type="button" data-printer="screen" aria-pressed="true">Screen or inkjet</button>
+            <button type="button" data-printer="laser" aria-pressed="false">Laser</button>
+          </div>
+          <div id="laser-sizes" class="segments" role="group" aria-label="Laser print size" hidden>
+            <button type="button" data-laser="4">4 in</button>
+            <button type="button" data-laser="6">6 in</button>
+            <button type="button" data-laser="8">8 in</button>
+          </div>
+          <p id="printer-help" class="help">Grey edges suit screens and inkjets.</p>
+        </div>
         <div class="panel-row export">
           <button id="download" class="btn primary" disabled>Download PNG</button>
           <button id="svg" class="btn" title="Download scalable ink outlines" disabled>Download SVG</button>

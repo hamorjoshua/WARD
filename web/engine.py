@@ -5,7 +5,8 @@ import importlib
 import cv2
 import numpy as np
 
-from engraving_core import Photo, Region, REGIONS, decode_photo, validate_controls
+from engraving_core import (Laser, Photo, Region, REGIONS, decode_photo, encode_laser_png,
+                            validate_controls)
 
 _mod = importlib.import_module(MODULE)
 _Params = getattr(_mod, PARAMS)
@@ -94,9 +95,15 @@ def render(params, selections, draft):
     return _result
 
 
-def encode(fmt):
+def encode(fmt, laser=0):
+    """Encode the finished print. ``laser`` is the long edge in inches for a toner print."""
     if _result is None:
         raise ValueError("Wait for a finished print.")
+    if laser and fmt != "svg":
+        p, regions = _settings
+        laser = Laser(float(laser))
+        ink = _render(_source, p, prepared=_prepared, regions=regions, laser=laser)
+        return np.frombuffer(encode_laser_png(ink, laser.dpi), np.uint8)
     if fmt == "svg":
         p, regions = _settings
         svg = _render(_source, p, prepared=_prepared, regions=regions, vector=True)

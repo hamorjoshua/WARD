@@ -49,6 +49,16 @@ the `models/` folder alongside the renderer. The Python packages are
 NumPy and OpenCV. Without usable landmarks, local direction follows
 the photograph’s edges and broad lighting.
 
+For a laser printer, choose **Printer → Laser** and a print size in the
+app, or pass `--laser` with the long edge in inches. The PNG is pure
+black and white at the printer's 600 dpi. Lines and gaps too fine for
+toner widen to a printable width or drop out, and edges allow for toner
+spread. Print it at 100% (actual size), not fit to page.
+
+```bash
+python woodcut_scratchboard.py portrait.jpg laser.png --laser 6
+```
+
 Choose **Ink and paper** or use `--paper` for a textured colour PNG.
 The default raster stays 8-bit grayscale. The Python renderer returns
 a BGR array when paper is enabled. SVG always preserves the clean ink
@@ -115,6 +125,8 @@ silhouette supplied by a transparent photo.
 | `--no-auto-exposure` | off | Leave the input exposure alone before local tone mapping |
 | `--full-image` | off | Process the whole photo without masking the backdrop |
 | `--print-scale` | `1` | Render lines at 1× or 2× the working dimensions |
+| `--laser` | off | Black-and-white PNG for a laser printer, this many inches on the long edge |
+| `--laser-dpi` | `600` | Printer resolution for `--laser` |
 | `--seed` | `11` | Seed for wobble, dashes, speckles and frame |
 | `-q` | off | Quiet: no progress output |
 

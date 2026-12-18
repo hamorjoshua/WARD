@@ -79,7 +79,8 @@ self.onmessage = async ({ data }) => {
       sendArray(out, { type: "result", id, serial, draft, ms: Math.round(performance.now() - start) });
     }
     if (data.type === "export") {
-      sendArray(bridge.encode(format), { type: "export", id, serial, format });
+      const laser = format === "svg" ? 0 : data.laser || 0;
+      sendArray(bridge.encode(format, laser), { type: "export", id, serial, format, laser });
     }
   } catch (err) {
     post({ type: "error", id, serial, stage: data.type, message: String(err && err.message || err) });
