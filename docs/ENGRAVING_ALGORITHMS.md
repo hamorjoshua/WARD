@@ -190,9 +190,11 @@ directly at the printer's resolution: the long edge in inches times its
 dpi, 600 by default. The scale need not be a whole number. Each screen's
 stroke widths pass through printable limits before coverage:
 
-- Toner adds about 0.021 mm along every edge. Ink strokes are drawn that
-  much narrower and white strokes that much wider, so the printed tone
-  matches the screen proof.
+- A darkness setting adjusts for toner that prints light or heavy.
+  Normal keeps the widths of the screen proof. Darker adds 0.021 mm of
+  ink along every edge and Lighter removes it. MELLAN's ink strokes widen
+  or narrow, and WARD's white cuts do the opposite. The paper limit
+  below still holds, so Darker never fills in the narrowest gaps.
 - Ink narrower than 0.085 mm (2 px at 600 dpi) and paper narrower than
   0.127 mm (3 px) cannot print reliably. A stroke or gap below its limit
   widens to it if it is at least half as wide, and vanishes otherwise.

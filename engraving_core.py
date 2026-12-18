@@ -449,10 +449,12 @@ def add_laser_args(parser):
                         help="black-and-white PNG for a laser printer, this many inches on the long edge")
     parser.add_argument("--laser-dpi", type=int, default=Laser.dpi,
                         help="printer resolution for --laser (default %(default)s)")
+    parser.add_argument("--laser-tone", choices=tuple(LASER_TONES), default="normal",
+                        help="lighter or darker lines for printers that print light or heavy")
 
 
 def laser_from_args(args):
-    return Laser(args.laser, args.laser_dpi) if args.laser else None
+    return Laser.toned(args.laser, args.laser_tone, args.laser_dpi) if args.laser else None
 
 
 def write_print(path, out, laser=None):
@@ -498,6 +500,11 @@ def coverage(wave, width, aa):
                    np.minimum(1, 2 * width / aa))
 
 
+# Toner gain per edge, in mm, for each laser darkness setting. Positive gain
+# thins the ink to make room for spread; negative gain thickens it.
+LASER_TONES = {"lighter": 0.021, "normal": 0.0, "darker": -0.021}
+
+
 @dataclass(frozen=True)
 class Laser:
     """A pure black-and-white toner print at the printer's native resolution.
@@ -509,7 +516,7 @@ class Laser:
     dpi: int = 600                # native resolution of the printer
     min_ink_mm: float = 0.085     # narrowest black line that prints solidly
     min_paper_mm: float = 0.127   # narrowest white line toner leaves open
-    spread_mm: float = 0.021      # toner gain along each edge of the ink
+    spread_mm: float = 0.0        # expected toner gain per edge; negative darkens
 
     def validate(self):
         if not isfinite(self.long_edge) or not 0.5 <= self.long_edge <= 40:
@@ -518,6 +525,14 @@ class Laser:
             raise ValueError("Laser resolution must be 150-2400 dpi")
         if not 1 <= self.long_edge * self.dpi <= 12000:
             raise ValueError("Laser print would exceed 12000 px")
+        if not isfinite(self.spread_mm) or abs(self.spread_mm) > 0.1:
+            raise ValueError("Laser toner spread must be within ±0.1 mm")
+
+    @classmethod
+    def toned(cls, long_edge, tone="normal", dpi=600):
+        if tone not in LASER_TONES:
+            raise ValueError("Laser darkness must be lighter, normal or darker")
+        return cls(long_edge, dpi, spread_mm=LASER_TONES[tone])
 
     def px(self, mm):
         return mm * self.dpi / 25.4

@@ -95,13 +95,13 @@ def render(params, selections, draft):
     return _result
 
 
-def encode(fmt, laser=0):
+def encode(fmt, laser=0, tone="normal"):
     """Encode the finished print. ``laser`` is the long edge in inches for a toner print."""
     if _result is None:
         raise ValueError("Wait for a finished print.")
     if laser and fmt != "svg":
         p, regions = _settings
-        laser = Laser(float(laser))
+        laser = Laser.toned(float(laser), str(tone))
         ink = _render(_source, p, prepared=_prepared, regions=regions, laser=laser)
         return np.frombuffer(encode_laser_png(ink, laser.dpi), np.uint8)
     if fmt == "svg":

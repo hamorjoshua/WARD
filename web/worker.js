@@ -80,7 +80,8 @@ self.onmessage = async ({ data }) => {
     }
     if (data.type === "export") {
       const laser = format === "svg" ? 0 : data.laser || 0;
-      sendArray(bridge.encode(format, laser), { type: "export", id, serial, format, laser });
+      const tone = data.tone || "normal";
+      sendArray(bridge.encode(format, laser, tone), { type: "export", id, serial, format, laser, tone });
     }
   } catch (err) {
     post({ type: "error", id, serial, stage: data.type, message: String(err && err.message || err) });

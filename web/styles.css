@@ -374,7 +374,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
 }
 .print-size, .printer { padding-top: 12px; border-top: 1px solid var(--line); }
 #laser-dimensions { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); font-weight: 400; }
-#laser-sizes { margin-top: 6px; }
+#laser-sizes, #laser-tones { margin-top: 6px; }
 .printer .help { display: block; margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
 #compare { touch-action: none; }
 @media (max-width: 760px) {

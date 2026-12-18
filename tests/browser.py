@@ -51,7 +51,15 @@ def exercise(page):
     ppm = int.from_bytes(data[data.index(b"pHYs") + 4:][:4], "big")
     assert round(ppm * 0.0254) == 600
     ink = cv2.resize((laser < 128).astype(np.float32), normal.shape[::-1], interpolation=cv2.INTER_AREA)
-    assert abs(ink.mean() - (1 - normal.mean() / 255)) < 0.06
+    assert abs(ink.mean() - (1 - normal.mean() / 255)) < 0.04
+    # Darker thickens every line for printers that print light.
+    page.click('[data-tone="darker"]')
+    with page.expect_download() as result:
+        page.click("#download")
+    assert result.value.suggested_filename.endswith("-laser-6in.png")
+    darker = cv2.imread(str(result.value.path()), cv2.IMREAD_GRAYSCALE)
+    assert (darker < 128).mean() > (laser < 128).mean() + 0.01
+    page.click('[data-tone="normal"]')
     page.click('[data-printer="screen"]')
     np.testing.assert_array_equal(download()[1], normal)
     assert page.locator("#undo").is_disabled()

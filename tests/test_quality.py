@@ -39,10 +39,11 @@ class EngravingQuality(unittest.TestCase):
         ink = render(self.ramp, self.params, laser=core.Laser(long_edge=2, dpi=600))
         self.assertEqual(ink.dtype, bool)
         self.assertEqual(ink.shape, (560, 1200))
-        # Add back half a pixel of toner spread along every edge.
-        edges = (ink[:, 1:] != ink[:, :-1]).sum() + (ink[1:] != ink[:-1]).sum()
-        printed = ink.mean() + 0.5 * edges * np.pi / 4 / ink.size
-        self.assertAlmostEqual(printed, 1 - normal.mean() / 255, delta=0.04)
+        self.assertAlmostEqual(ink.mean(), 1 - normal.mean() / 255, delta=0.03)
+        lighter, darker = (render(self.ramp, self.params, laser=core.Laser.toned(2, tone)).mean()
+                           for tone in ("lighter", "darker"))
+        self.assertLess(lighter + 0.01, ink.mean())
+        self.assertLess(ink.mean() + 0.01, darker)
         with self.assertRaisesRegex(ValueError, "raster"):
             render(self.ramp, self.params, vector=True, laser=core.Laser())
 
