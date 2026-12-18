@@ -79,6 +79,11 @@ A local structure tensor measures directional detail independently of
 the illumination field. Project its direction onto the screen tangent
 and solve for a smooth change in phase. A discrete cosine transform
 solves the regularized least-squares gradient problem on the proxy.
+The phase gradient's magnitude is the inverse of the local line pitch.
+Where the curvature would bunch the lines below 0.75 or spread them
+beyond 1.3 times the nominal spacing, a few further least-squares
+passes clamp that magnitude while keeping the line direction. Without
+the bound, the nose and lips turn the lines into fingerprint-like whorls.
 A bounded cache keeps four angular solutions for slider edits. Both
 engines combine these fields with their own facial curvature and a
 reduced luminance warp. The depth is an approximation, so a cast
@@ -152,11 +157,15 @@ leaving the background grain intact.
 
 In Carved mode, an edge-aware average groups flat tones before a
 smooth contrast curve reserves areas of solid ink and paper. The main
-22° strokes turn into a second family in darker planes. Each lane has
+22° strokes turn into a second family in darker planes. The switch
+follows the tone averaged over about half a line period, so each plane
+takes one direction instead of a mesh of both. Cross cuts thinner than
+about 3% of their period are left uncut, keeping deep shadow solid
+instead of scratched. Each lane has
 its own travel distance, entry, pressure and release. Taper the remaining
 slivers of ink too as the highlights widen. Hair and cloth use a greater
-share of short strokes. A low-frequency field clusters small broken
-fibres in the ink. The frame, grain and pressure vary in design space.
+share of short strokes. Their density follows the broad light on
+those planes rather than random noise, so shaded folds stay solid. The frame, grain and pressure vary in design space.
 
 ## 3. Print resolution
 

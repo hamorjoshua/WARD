@@ -194,17 +194,47 @@ def _integrate(x, y):
     return cv2.idct(cv2.dct(rhs) / eigen)
 
 
+# Bounds on the local line pitch relative to the nominal spacing. Beyond
+# them, lines bunch into dark bands or spread into fingerprint-like whorls.
+PITCH_RANGE = (0.75, 1.3)
+
+
+def _even_pitch(bend, angle, gain):
+    """Keep each line's direction but bound how far apart neighbours drift.
+
+    The stripe phase is the position across the lines plus the bend. Its
+    gradient magnitude is the inverse of the local pitch. Clamp that
+    magnitude, then find the least-squares bend correction with that
+    gradient. A few passes absorb the part a single solve cannot integrate.
+    """
+    t = np.deg2rad(angle)
+    a, b = np.float32(np.sin(t)), np.float32(np.cos(t))
+    lo, hi = 1 / PITCH_RANGE[1], 1 / PITCH_RANGE[0]
+    bend = bend.copy()
+    for _ in range(4):
+        gx = cv2.Sobel(bend, cv2.CV_32F, 1, 0, scale=0.125) * gain + a
+        gy = cv2.Sobel(bend, cv2.CV_32F, 0, 1, scale=0.125) * gain + b
+        size = np.hypot(gx, gy) + 1e-6
+        scale = np.clip(size, lo, hi) / size - 1
+        if np.abs(scale).max() < 1e-3:
+            break
+        bend += _integrate(gx * scale / gain, gy * scale / gain)
+    return bend
+
+
 def flow(form, shape, angle, strength, wood=False):
     """Bend a family of lines without multiplying its angle by absolute position."""
     # Reuse the small, angle-dependent solution while editing tone and
     # spacing. Keep only a few angles so a slider sweep has bounded memory.
-    key = (angle, wood)
+    gain = min(1.22, strength / (26 if wood else 18))
+    key = (angle, wood, gain)
     if key not in form._flows:
         if len(form._flows) >= 4:
             form._flows.pop(next(iter(form._flows)))
-        form._flows[key] = _solve(form, angle, wood)
+        bend = _solve(form, angle, wood)
+        form._flows[key] = _even_pitch(bend, angle, gain) if gain > 0 else bend
     bend = form._flows[key]
-    factor = min(1.22, strength / (26 if wood else 18)) * max(shape) / max(bend.shape)
+    factor = gain * max(shape) / max(bend.shape)
     return cv2.resize(bend * factor, shape[::-1], interpolation=cv2.INTER_CUBIC)
 
 

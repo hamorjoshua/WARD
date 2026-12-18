@@ -126,10 +126,16 @@ def _carving_fields(photo, p, rng):
 
     # Short, tapered cuts follow the strength of the local light. No marks
     # in dead black, isolated bright glints, or the edges of facial features.
-    dash = lowfreq_noise(y.shape, 13, rng)
-    texture = smoothstep(0.035, 0.145, fine) * dark
+    if p.carved:
+        # Gather the marks on lit planes and folds of hair and cloth. Shaded
+        # planes stay solid, so contrast rather than noise places each cut.
+        broad = gblur(y, 8 * max(y.shape) / 1600)
+        texture = smoothstep(0.05, 0.16, broad) * dark * 0.9
+    else:
+        dash = lowfreq_noise(y.shape, 13, rng)
+        texture = smoothstep(0.035, 0.145, fine) * dark
+        texture *= smoothstep(-0.55, 0.65, dash)
     texture *= (1 - smoothstep(0.025, 0.09, np.abs(ridge)))
-    texture *= smoothstep(-0.55, 0.65, dash)
     texture = np.minimum(0.35, texture * p.texture * 0.225)
     return tone, np.clip(light, 0, 1), valley, texture
 
@@ -218,6 +224,11 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
     if p.border_frac > 0:
         top, bottom, left, right = frame_edges((h, w), p.border_frac, rng)
 
+    if p.carved:
+        # Choose the cutting direction from the surrounding plane, not from
+        # each pixel. A per-pixel blend crosses both families into a mesh.
+        side_field = 1 - smoothstep(0.15, 0.21, gblur(tone, p.line_period * 0.55))
+
     def paint(band):
         t = band.sample(tone)
         bend = band.sample(warp)
@@ -234,9 +245,11 @@ def render_woodcut_scratchboard(img_bgr: np.ndarray, p: WoodcutParams,
                 cross += (t - cross) * (0.78*hair + 0.53*cloth) * (1-focus) * (1 - smoothstep(0.24, 0.49, t))
             # Change direction across a major shadow plane. Switch families
             # where the gouges already taper to avoid a broad mesh of lines.
-            side = 1 - smoothstep(0.12, 0.26, t)
+            side = band.sample(side_field)
             cross += (t - cross) * 0.94 * side * (1 - focus)
             cross = np.minimum(cross, 0.92*t)
+            # Leave deep shadow solid. Hairline cross cuts read as scratches.
+            cross *= smoothstep(0.032, 0.08, cross)
             main = (t - cross) / (1 - cross)
             cuts = band.screen(p.primary_angle, p.line_period, bend, main, tool=_gouge)
             second = band.screen(-p.secondary_angle, p.line_period * 1.26,
