@@ -129,8 +129,8 @@ def _carving_fields(photo, p, rng):
     if p.carved:
         # Gather the marks on lit planes and folds of hair and cloth. Shaded
         # planes stay solid, so contrast rather than noise places each cut.
-        broad = gblur(y, 8 * max(y.shape) / 1600)
-        texture = smoothstep(0.05, 0.16, broad) * dark * 0.9
+        broad = gblur(y, 4 * max(y.shape) / 1600)
+        texture = smoothstep(0.04, 0.13, broad) * dark * 0.75
     else:
         dash = lowfreq_noise(y.shape, 13, rng)
         texture = smoothstep(0.035, 0.145, fine) * dark
